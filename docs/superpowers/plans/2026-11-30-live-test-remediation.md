@@ -236,7 +236,7 @@
 | 8 | KDS/Tickets session & branch isolation | `pos_frontend/src/components/LiveTablesView.jsx`, `backend/test/kds-session.test.js`, `pos_frontend/test/kdsAndSaving.test.mjs` | Verified (unit/contract) |
 | 9 | Void reason, audit & KDS status validation | `backend/test/kds-void-audit.test.js` | Verified (unit/contract) |
 | 10 | Per-cashier draft isolation & logout cleanup | `pos_frontend/src/context/AuthContext.jsx`, `pos_frontend/test/draftSession.test.mjs` | Verified (unit/contract) |
-| 11 | Local idempotent LAN print agent | `printer_agent/server.js`, `printer_agent/test/*.test.js`, `backend/test/printer-service.test.js`, `backend/test/printer-config.test.js` | Verified (unit/virtual; LAN hardware pending) |
+| 11 | Local idempotent LAN print agent | `printer_agent/server.js`, `printer_agent/test/*.test.js`, `backend/test/printer-service.test.js`, `backend/test/printer-config.test.js` | Verified (unit/virtual; real LAN printer & tablet Wi-Fi-loss validation **user-deferred out of scope**) |
 | 12 | Receipt & kitchen ticket variant/modifier rendering | `backend/services/printerService.js`, `backend/test/printer-service.test.js` | Verified (unit/contract) |
 | 13 | Occupied table & move/merge confirmation | `pos_frontend/src/components/TableSelectorModal.jsx`, `pos_frontend/test/posRuntime.test.mjs` | Verified (unit/contract) |
 | 14 | Shift scope & Pay In/Out cash movement | `backend/routes/shifts.js`, `backend/test/shift-scope.test.js`, `backend/test/shifts-cash-movement.test.js` | Verified (unit/contract) |
@@ -246,4 +246,10 @@
 | 18 | Inventory counts normalization | `backend/routes/inventory_counts.js`, `backend/test/inventory-count.test.js` | Verified (unit/contract) |
 | 19 | Ticket totals & item hydration | `backend/test/ticket-totals.test.js`, `pos_frontend/test/kdsAndSaving.test.mjs` | Verified (unit/contract) |
 | 20 | Hostinger package & same-origin API routing | `test/hostinger-package.test.mjs`, `test/pilot-config.test.mjs` | Verified (package/build) |
-| 21 | Schema bootstrap & migration parity | `backend/database/bootstrap.sql`, `backend/migrations/`, `backend/test/schema-contract.test.js` | Pending isolated `SPOS_TEST_DB_*` |
+| 21 | Schema bootstrap & migration parity | `backend/database/bootstrap.sql`, `backend/migrations/`, `backend/test/schema-contract.test.js` | **User-deferred out of scope** (isolated `SPOS_TEST_DB_*` not configured) |
+
+### Production QA Cleanup & Security Audit (2026-11-30)
+- **Recoverable DB Backup**: `/home/u721094550/.spos-backups/pre-qa-cleanup-20261130T084416Z/db.sql.gz`
+- **Removed QA Records**: `orders` IDs `31..48, 50..63, 65..76` (`ST-`, `R3-`, and Nov 26 test receipts), `pos_shifts` ID `3`, `products` ID `14` (`TEST-CIC Burger`), `discounts` IDs `7, 8` (`TEST-CIC 20`, `TEST-CIC 500`), and `inventory_counts` ID `2` (`IC-SL-000002`). Preserved `Table A1 - Prince` and `pos_shifts` ID `1`.
+- **Credential Audit**: `admin123` (`user_id=1`) and PIN `0000` (`branch_id=1`, `Main Branch`) still authenticate; left unrotated so the user is not locked out (rotate via Back-Office).
+- **Deterministic Tests**: Asia/Manila midnight rollover (`frontend/test/reportFilters.test.mjs`, `backend/test/report-filters.test.js`), Other Branch KDS isolation & 5-attempt PIN lockout (`backend/test/auth-middleware.test.js`) all pass.
