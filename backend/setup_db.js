@@ -39,7 +39,9 @@ async function assertExistingSchemaCompatible(connection, database) {
     users: ['pin_hash', 'password_hash', 'role_id'],
     customers: ['branch_id'],
     products: ['branch_id', 'use_production', 'track_stock', 'in_stock'],
-    orders: ['branch_id', 'gross_amount', 'discount_amount', 'refund_amount', 'net_amount'],
+    orders: ['branch_id', 'gross_amount', 'discount_amount', 'discount_name', 'refund_amount', 'net_amount', 'pos_device_id'],
+    order_items: ['product_name', 'cost_at_time', 'customization'],
+    pos_shifts: ['branch_id', 'pos_device_id'],
     tables: ['merged_with_table_id'],
   };
 

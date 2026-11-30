@@ -1,4 +1,5 @@
 const net = require('net');
+const crypto = require('crypto');
 
 /**
  * Basic ESC/POS byte generator for 58mm / 80mm thermal receipts
@@ -41,6 +42,34 @@ function dividerLine(char = '-', maxCols = 32) {
   return char.repeat(maxCols) + '\n';
 }
 
+function getCustomization(item = {}) {
+  let saved = {};
+  if (item.customization) {
+    try {
+      saved = typeof item.customization === 'string' ? JSON.parse(item.customization) : item.customization;
+    } catch (_error) {
+      saved = {};
+    }
+  }
+  return {
+    variantName: item.variant_name || saved?.variant_name || null,
+    modifiers: Array.isArray(item.selected_modifiers)
+      ? item.selected_modifiers
+      : (Array.isArray(saved?.selected_modifiers) ? saved.selected_modifiers : [])
+  };
+}
+
+function customizationLines(item, { showPrices = false } = {}) {
+  const { variantName, modifiers } = getCustomization(item);
+  const lines = [];
+  if (variantName) lines.push(`  Variant: ${variantName}`);
+  for (const modifier of modifiers) {
+    const price = Number(modifier?.price || 0);
+    lines.push(`  + ${modifier?.name || 'Modifier'}${showPrices ? ` (₱${price.toFixed(2)})` : ''}`);
+  }
+  return lines;
+}
+
 /**
  * Format Kitchen Order Ticket (KOT)
  */
@@ -57,7 +86,7 @@ function buildKitchenTicket(orderData, maxCols = 32) {
   buf += COMMANDS.ALIGN_LEFT;
   buf += dividerLine('=', maxCols);
 
-  const ticketName = orderData.ticket_name || `Order #${orderData.id || orderData.orderId || 'NEW'}`;
+  const ticketName = orderData.ticket_name || `Order #${String(orderData.id || orderData.orderId || '001').padStart(4, '0')}`;
   const tableName = orderData.table_name ? `Table: ${orderData.table_name}` : null;
   const diningOption = orderData.dining_option_name || (orderData.selectedDiningOption?.name) || 'Dine In';
   const orderTime = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
@@ -82,12 +111,26 @@ function buildKitchenTicket(orderData, maxCols = 32) {
     buf += formatTwoColumns(item.name, `x ${item.quantity}`, maxCols);
     buf += COMMANDS.BOLD_OFF;
 
+    for (const line of customizationLines(item)) {
+      buf += `${line}\n`;
+    }
+
     if (item.comment) {
       buf += `  * Note: ${item.comment}\n`;
     }
   });
 
   buf += dividerLine('=', maxCols);
+  
+  // Big order number at the bottom as well
+  buf += COMMANDS.ALIGN_CENTER;
+  buf += COMMANDS.BOLD_ON;
+  buf += COMMANDS.TEXT_LARGE;
+  buf += `${ticketName}\n`;
+  buf += COMMANDS.TEXT_NORMAL;
+  buf += COMMANDS.BOLD_OFF;
+  buf += COMMANDS.ALIGN_LEFT;
+
   buf += COMMANDS.FEED_3;
   buf += COMMANDS.CUT_PARTIAL;
   return buf;
@@ -109,7 +152,7 @@ function buildCounterReceipt(receiptData, maxCols = 32) {
   buf += COMMANDS.BOLD_OFF;
 
   if (receiptData.header_text) {
-    buf += receiptData.header_text + '\n';
+    buf += receiptData.header_text.replace(/\\n/g, '\n') + '\n';
   }
   if (receiptData.branch_address) {
     buf += receiptData.branch_address + '\n';
@@ -121,12 +164,15 @@ function buildCounterReceipt(receiptData, maxCols = 32) {
   buf += dividerLine('=', maxCols);
   buf += COMMANDS.ALIGN_LEFT;
 
-  const receiptNo = receiptData.receipt_number || `REC-${receiptData.orderId || receiptData.id || Date.now()}`;
-  const dateStr = new Date().toLocaleDateString('en-PH', { year: 'numeric', month: 'short', day: 'numeric' });
-  const timeStr = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+  const receiptNo = receiptData.receipt_number || `REC-${String(receiptData.orderId || receiptData.id || Date.now()).padStart(4, '0')}`;
+  const when = receiptData.created_at ? new Date(receiptData.created_at) : new Date();
+  const dateStr = when.toLocaleDateString('en-PH', { year: 'numeric', month: 'short', day: 'numeric' });
+  const timeStr = when.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
 
+  if (receiptData.is_reprint) buf += `*** REPRINT ***\n`;
   buf += formatTwoColumns(`Date: ${dateStr}`, timeStr, maxCols);
   buf += `Receipt #: ${receiptNo}\n`;
+  if (receiptData.pos_device_name) buf += `POS: ${receiptData.pos_device_name}\n`;
   if (receiptData.cashier_name) buf += `Cashier: ${receiptData.cashier_name}\n`;
   if (receiptData.customer_name) buf += `Customer: ${receiptData.customer_name}\n`;
   if (receiptData.dining_option) buf += `Option: ${receiptData.dining_option}\n`;
@@ -140,6 +186,9 @@ function buildCounterReceipt(receiptData, maxCols = 32) {
     const itemTotal = (parseFloat(item.price) * item.quantity).toFixed(2);
     buf += `${item.name}\n`;
     buf += formatTwoColumns(`  ${item.quantity} x ₱${parseFloat(item.price).toFixed(2)}`, `₱${itemTotal}`, maxCols);
+    for (const line of customizationLines(item, { showPrices: true })) {
+      buf += `${line}\n`;
+    }
     if (item.comment) {
       buf += `   (${item.comment})\n`;
     }
@@ -182,7 +231,7 @@ function buildCounterReceipt(receiptData, maxCols = 32) {
   buf += COMMANDS.ALIGN_CENTER;
   buf += '\n';
   if (receiptData.footer_text) {
-    buf += receiptData.footer_text + '\n';
+    buf += receiptData.footer_text.replace(/\\n/g, '\n') + '\n';
   } else {
     buf += 'Thank you for your visit!\nPlease come again.\n';
   }
@@ -196,6 +245,13 @@ function buildCounterReceipt(receiptData, maxCols = 32) {
  * Send raw binary/ESC-POS buffer to network thermal printer over TCP socket
  */
 function sendToPrinter(ip, port = 9100, buffer, timeoutMs = 4000) {
+  if (shouldUseLocalPrintAgent()) {
+    return Promise.resolve({
+      success: true,
+      requires_local_agent: true,
+      job: createLocalPrintJob(ip, port, buffer)
+    });
+  }
   return new Promise((resolve, reject) => {
     if (!ip) {
       return reject(new Error('Printer IP address is required'));
@@ -247,6 +303,30 @@ function sendToPrinter(ip, port = 9100, buffer, timeoutMs = 4000) {
   });
 }
 
+function shouldUseLocalPrintAgent(env = process.env) {
+  const transport = String(env.PRINT_TRANSPORT || '').toLowerCase();
+  if (transport === 'direct') return false;
+  if (transport === 'agent') return true;
+  return String(env.NODE_ENV || '').toLowerCase() === 'production';
+}
+
+function createLocalPrintJob(ip, port, buffer, idempotencyKey) {
+  const address = decodeAndValidatePrinterAddress(`${ip}:${port || 9100}`);
+  if (!address.valid) throw new Error(address.error);
+  const bytes = Buffer.isBuffer(buffer) ? buffer : Buffer.from(String(buffer || ''), 'binary');
+  const fallbackKey = crypto
+    .createHash('sha256')
+    .update(`${address.host}:${address.port}:`)
+    .update(bytes)
+    .digest('hex');
+  return {
+    idempotency_key: String(idempotencyKey || fallbackKey),
+    host: address.host,
+    port: address.port,
+    data_base64: bytes.toString('base64')
+  };
+}
+
 /**
  * Test network connectivity to thermal printer IP:Port
  */
@@ -285,9 +365,42 @@ function testPrinterConnection(ip, port = 9100, timeoutMs = 3000) {
   });
 }
 
+function decodeAndValidatePrinterAddress(rawAddress) {
+  const raw = String(rawAddress || '').trim();
+  if (!raw) return { valid: false, host: null, port: 9100, error: 'Printer address is empty' };
+  const [hostPart, portPart] = raw.split(':');
+  const port = portPart ? parseInt(portPart, 10) : 9100;
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    return { valid: false, host: null, port: 9100, error: `Invalid printer port: ${portPart}` };
+  }
+  const isIpOrHost = /^(\d{1,3}\.){3}\d{1,3}$/.test(hostPart) || /^[a-zA-Z0-9.-]+$/.test(hostPart);
+  if (!isIpOrHost || hostPart.endsWith('==')) {
+    return { valid: false, host: null, port, error: `Invalid or scrambled printer host: ${hostPart}` };
+  }
+  return { valid: true, host: hostPart, port, error: null };
+}
+
+function buildTableMoveNotice({ ticketName, fromTable, toTable }) {
+  return [
+    '================================',
+    '      TABLE MOVE NOTICE         ',
+    '================================',
+    `Ticket: ${ticketName || 'Open Ticket'}`,
+    `From:   ${fromTable || 'Unassigned'}`,
+    `To:     ${toTable || 'Unassigned'}`,
+    '--------------------------------',
+    'No duplicate kitchen prep needed',
+    '================================'
+  ].join('\n');
+}
+
 module.exports = {
   buildKitchenTicket,
   buildCounterReceipt,
+  decodeAndValidatePrinterAddress,
+  buildTableMoveNotice,
   sendToPrinter,
   testPrinterConnection
+  ,createLocalPrintJob
+  ,shouldUseLocalPrintAgent
 };

@@ -46,7 +46,7 @@ router.get('/', async (req, res) => {
 // POST / PUT receipt settings
 router.post('/', upload.single('logo'), async (req, res) => {
     try {
-        const { branch_id, header_text, footer_text, show_customer_info } = req.body;
+        const { branch_id, store_name, header_text, footer_text, show_customer_info } = req.body;
         
         if (!branch_id) {
             return res.status(400).json({ error: 'branch_id is required' });
@@ -70,16 +70,16 @@ router.post('/', upload.single('logo'), async (req, res) => {
             // Update
             await pool.query(
                 `UPDATE receipt_settings SET 
-                 logo_url = ?, header_text = ?, footer_text = ?, show_customer_info = ?
+                 store_name = ?, logo_url = ?, header_text = ?, footer_text = ?, show_customer_info = ?
                  WHERE branch_id = ?`,
-                [logo_url, header_text, footer_text, showInfo, branch_id]
+                [store_name, logo_url, header_text, footer_text, showInfo, branch_id]
             );
         } else {
             // Insert
             await pool.query(
-                `INSERT INTO receipt_settings (branch_id, logo_url, header_text, footer_text, show_customer_info) 
-                 VALUES (?, ?, ?, ?, ?)`,
-                [branch_id, logo_url, header_text, footer_text, showInfo]
+                `INSERT INTO receipt_settings (branch_id, store_name, logo_url, header_text, footer_text, show_customer_info) 
+                 VALUES (?, ?, ?, ?, ?, ?)`,
+                [branch_id, store_name, logo_url, header_text, footer_text, showInfo]
             );
         }
         

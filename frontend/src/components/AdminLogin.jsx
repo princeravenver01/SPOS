@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Mail, Lock, Eye, EyeOff } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 
 export default function AdminLogin() {
     const [email, setEmail] = useState('');
@@ -9,6 +9,8 @@ export default function AdminLogin() {
     const [error, setError] = useState('');
     const [isLoading, setIsLoading] = useState(false);
     const navigate = useNavigate();
+    const location = useLocation();
+    const inactivityNotice = location.state?.reason === 'inactivity' ? 'You have been logged out due to 30 minutes of inactivity.' : '';
 
     const handleLogin = async (e) => {
         e.preventDefault();
@@ -23,7 +25,29 @@ export default function AdminLogin() {
             
             if (data.success) {
                 localStorage.setItem('spos_admin', JSON.stringify(data.user));
-                navigate('/admin/dashboard');
+                localStorage.setItem('spos_admin_last_activity', Date.now().toString());
+                
+                const user = data.user;
+                const isSuperAdmin = user.role === 'Administrator' || user.role === 'Manager' || user.role === 'admin';
+                const perms = user.permissions || {};
+                const hasPerm = (p) => isSuperAdmin || perms[p] === true || String(perms[p]) === 'true' || String(perms[p]) === '1';
+
+                let defaultRoute = '/admin/dashboard';
+                if (!hasPerm('view_dashboard')) {
+                    if (hasPerm('view_reports')) defaultRoute = '/admin/reports/sales-summary';
+                    else if (hasPerm('manage_inventory')) defaultRoute = '/admin/products';
+                    else if (hasPerm('manage_categories')) defaultRoute = '/admin/categories';
+                    else if (hasPerm('manage_modifiers')) defaultRoute = '/admin/modifiers';
+                    else if (hasPerm('manage_discounts')) defaultRoute = '/admin/discounts';
+                    else if (hasPerm('manage_suppliers')) defaultRoute = '/admin/suppliers';
+                    else if (hasPerm('manage_purchase_orders')) defaultRoute = '/admin/purchase-orders';
+                    else if (hasPerm('manage_customers')) defaultRoute = '/admin/customers';
+                    else if (hasPerm('manage_employees')) defaultRoute = '/admin/employees';
+                    else if (hasPerm('manage_access_roles')) defaultRoute = '/admin/access-roles';
+                    else if (hasPerm('manage_settings')) defaultRoute = '/admin/settings';
+                }
+                
+                navigate(defaultRoute);
             } else {
                 setError(data.error);
             }
@@ -35,97 +59,147 @@ export default function AdminLogin() {
     };
 
     return (
-        <div className="min-h-screen glass-bg flex flex-col md:flex-row overflow-hidden animate-fade-in-up">
+        <div className="min-h-screen bg-[#0e0f12] flex flex-col md:flex-row overflow-hidden relative">
+            
+            {/* Ambient Warm Backlight Glows */}
+            <div className="absolute -top-40 -left-40 w-96 h-96 bg-butterscotch/10 rounded-full blur-[140px] pointer-events-none"></div>
+            <div className="absolute -bottom-40 left-1/3 w-96 h-96 bg-amber-500/5 rounded-full blur-[160px] pointer-events-none"></div>
+
+            {/* Left Side - Sleek Login Card Form */}
+            <div className="w-full md:w-[48%] lg:w-[42%] p-8 sm:p-12 lg:p-20 flex flex-col justify-between relative z-10 min-h-screen border-r border-white/5 bg-[#121316]/95 backdrop-blur-xl">
                 
-                {/* Left Side - Login Form */}
-                <div className="w-full md:w-1/2 p-8 md:p-12 lg:p-24 flex flex-col justify-center relative h-screen z-10 glass-panel">
-                    <div className="absolute top-8 left-8 flex items-center gap-2">
-                        <img src="/logo.png" alt="Logo" className="h-8 rounded-full shadow-[0_0_15px_rgba(251,189,5,0.3)]" />
-                        <span className="font-bold text-xl text-white tracking-wider">Silingan<span className="text-butterscotch">Gastro</span></span>
-                    </div>
-
-                    <div className="max-w-md w-full mx-auto">
-                        <h2 className="text-4xl font-bold text-white mb-2">Back-Office Login</h2>
-                        <p className="text-gray-400 mb-12">Enter your admin credentials to continue.</p>
-
-                        <form onSubmit={handleLogin} className="space-y-6">
-                            <div>
-                                <label className="block text-sm font-medium text-gray-300 mb-2">Username <span className="text-butterscotch">*</span></label>
-                                <div className="relative group">
-                                    <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
-                                        <Mail className="h-5 w-5 text-gray-400 group-focus-within:text-butterscotch transition-colors" />
-                                    </div>
-                                    <input 
-                                        type="text" 
-                                        value={email}
-                                        onChange={(e) => setEmail(e.target.value)}
-                                        className="block w-full pl-11 pr-4 py-4 border border-white/10 rounded-xl focus:ring-butterscotch focus:border-butterscotch bg-black/20 text-white transition-all backdrop-blur-md placeholder-gray-500"
-                                        placeholder="admin"
-                                        required
-                                    />
-                                </div>
-                            </div>
-
-                            <div>
-                                <label className="block text-sm font-medium text-gray-300 mb-2">Password <span className="text-butterscotch">*</span></label>
-                                <div className="relative group">
-                                    <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
-                                        <Lock className="h-5 w-5 text-gray-400 group-focus-within:text-butterscotch transition-colors" />
-                                    </div>
-                                    <input 
-                                        type={showPassword ? "text" : "password"} 
-                                        value={password}
-                                        onChange={(e) => setPassword(e.target.value)}
-                                        className="block w-full pl-11 pr-12 py-4 border border-white/10 rounded-xl focus:ring-butterscotch focus:border-butterscotch bg-black/20 text-white transition-all backdrop-blur-md placeholder-gray-500"
-                                        placeholder="••••••••"
-                                        required
-                                    />
-                                    <button 
-                                        type="button"
-                                        onClick={() => setShowPassword(!showPassword)}
-                                        className="absolute inset-y-0 right-0 pr-4 flex items-center text-gray-400 hover:text-white transition-colors"
-                                    >
-                                        {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
-                                    </button>
-                                </div>
-                            </div>
-
-                            {error && <p className="text-red-400 text-sm font-medium p-3 bg-red-500/10 rounded-lg border border-red-500/20">{error}</p>}
-
-                            <button 
-                                type="submit" 
-                                disabled={isLoading}
-                                className="w-full flex justify-center py-4 px-4 border border-transparent rounded-xl shadow-[0_0_20px_rgba(251,189,5,0.2)] text-lg font-bold text-charcoal bg-butterscotch hover:bg-butterscotch/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-butterscotch transition-all transform hover:-translate-y-0.5 disabled:opacity-70 disabled:hover:translate-y-0 mt-8"
-                            >
-                                {isLoading ? 'Authenticating...' : 'Secure Login'}
-                            </button>
-                        </form>
-                    </div>
-                    
-                    <div className="absolute bottom-8 left-8 text-sm text-gray-500">
-                        © 2026 Silingan Gastro POS
-                    </div>
-                </div>
-
-                {/* Right Side - Image Panel */}
-                <div className="hidden md:block md:w-1/2 relative h-screen">
+                {/* Brand Header */}
+                <div className="flex items-center gap-3.5">
                     <img 
-                        src="https://images.unsplash.com/photo-1555396273-367ea4eb4db5?q=80&w=2000&auto=format&fit=crop" 
-                        alt="Restaurant Management" 
-                        className="w-full h-full object-cover"
+                        src={`${import.meta.env.BASE_URL}silingan-logo.png`} 
+                        alt="Silingan Logo" 
+                        className="h-12 w-12 object-contain rounded-full shadow-[0_0_20px_rgba(251,189,5,0.25)] border border-white/10" 
                     />
-                    <div className="absolute inset-0 bg-gradient-to-t from-charcoal-dark via-charcoal-dark/50 to-transparent"></div>
-                    
-                    {/* Overlay Card */}
-                    <div className="absolute bottom-12 left-12 right-12 glass-card p-8 rounded-3xl text-white">
-                        <h3 className="text-3xl font-bold mb-4 tracking-wide text-transparent bg-clip-text bg-gradient-to-r from-white to-gray-400">Turn real-time data into strategic growth.</h3>
-                        <div className="flex gap-6 text-sm text-gray-300 font-medium">
-                            <span className="flex items-center gap-1.5"><span className="text-butterscotch">✓</span> Monitor Sales</span>
-                            <span className="flex items-center gap-1.5"><span className="text-butterscotch">✓</span> Manage Inventory</span>
-                            <span className="flex items-center gap-1.5"><span className="text-butterscotch">✓</span> Track Performance</span>
-                        </div>
+                    <div>
+                        <span className="font-extrabold text-xl text-white tracking-wide block font-sans">
+                            SILINGAN<span className="text-butterscotch ml-1">GASTRO</span>
+                        </span>
+                        <span className="text-[10px] tracking-[0.25em] uppercase text-gray-400 font-semibold block">
+                            Enterprise Back-Office
+                        </span>
                     </div>
                 </div>
+
+                {/* Main Form Box */}
+                <div className="max-w-md w-full mx-auto my-auto py-8">
+                    <div className="mb-8">
+                        <span className="inline-block px-3 py-1 rounded-full bg-butterscotch/10 text-butterscotch border border-butterscotch/20 text-[11px] font-bold uppercase tracking-widest mb-3">
+                            Management Portal
+                        </span>
+                        <h2 className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight">
+                            Sign In
+                        </h2>
+                        <p className="text-gray-400 text-sm mt-2">
+                            Enter your administrator credentials to access real-time analytics, inventory, and restaurant operations.
+                        </p>
+                    </div>
+
+                    <form onSubmit={handleLogin} className="space-y-5">
+                        <div>
+                            <label className="block text-xs font-bold uppercase tracking-wider text-gray-300 mb-2">
+                                Username / Identifier
+                            </label>
+                            <div className="relative group">
+                                <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-gray-500 group-focus-within:text-butterscotch transition-colors">
+                                    <Mail className="h-5 w-5" />
+                                </div>
+                                <input 
+                                    type="text" 
+                                    value={email}
+                                    onChange={(e) => setEmail(e.target.value)}
+                                    className="block w-full pl-11 pr-4 py-3.5 bg-[#1a1b20] hover:bg-[#202228] focus:bg-[#1a1b20] border border-white/10 focus:border-butterscotch rounded-xl text-white text-sm transition-all focus:outline-none focus:ring-1 focus:ring-butterscotch shadow-inner placeholder-gray-500"
+                                    placeholder="Enter username (e.g. admin)"
+                                    required
+                                />
+                            </div>
+                        </div>
+
+                        <div>
+                            <div className="flex items-center justify-between mb-2">
+                                <label className="block text-xs font-bold uppercase tracking-wider text-gray-300">
+                                    Password or POS PIN
+                                </label>
+                            </div>
+                            <div className="relative group">
+                                <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-gray-500 group-focus-within:text-butterscotch transition-colors">
+                                    <Lock className="h-5 w-5" />
+                                </div>
+                                <input 
+                                    type={showPassword ? "text" : "password"} 
+                                    value={password}
+                                    onChange={(e) => setPassword(e.target.value)}
+                                    className="block w-full pl-11 pr-12 py-3.5 bg-[#1a1b20] hover:bg-[#202228] focus:bg-[#1a1b20] border border-white/10 focus:border-butterscotch rounded-xl text-white text-sm transition-all focus:outline-none focus:ring-1 focus:ring-butterscotch shadow-inner placeholder-gray-500"
+                                    placeholder="Enter your password or 4-digit PIN"
+                                    required
+                                />
+                                <button 
+                                    type="button" 
+                                    onClick={() => setShowPassword(!showPassword)}
+                                    className="absolute inset-y-0 right-0 pr-4 flex items-center text-gray-500 hover:text-white transition-colors cursor-pointer"
+                                >
+                                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                                </button>
+                            </div>
+                        </div>
+
+                        {inactivityNotice && !error && (
+                            <div className="text-amber-400 text-xs font-semibold p-3.5 bg-amber-500/10 rounded-xl border border-amber-500/20 flex items-center gap-2">
+                                <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0"></span>
+                                {inactivityNotice}
+                            </div>
+                        )}
+
+                        {error && (
+                            <div className="text-rose-400 text-xs font-semibold p-3.5 bg-rose-500/10 rounded-xl border border-rose-500/20 flex items-center gap-2">
+                                <span className="w-2 h-2 rounded-full bg-rose-400 shrink-0"></span>
+                                {error}
+                            </div>
+                        )}
+
+                        <button 
+                            type="submit" 
+                            disabled={isLoading}
+                            className="w-full h-13 mt-6 bg-gradient-to-r from-butterscotch to-[#f39c12] hover:from-[#e5aa00] hover:to-[#d68910] text-[#1a1300] font-extrabold text-sm tracking-wider uppercase rounded-xl transition-all shadow-[0_4px_25px_rgba(251,189,5,0.3)] hover:shadow-[0_6px_30px_rgba(251,189,5,0.45)] active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center cursor-pointer"
+                        >
+                            {isLoading ? (
+                                <div className="flex items-center gap-2.5">
+                                    <div className="w-4 h-4 border-2 border-charcoal border-t-transparent rounded-full animate-spin"></div>
+                                    <span>Authenticating...</span>
+                                </div>
+                            ) : (
+                                'Sign In to Dashboard'
+                            )}
+                        </button>
+                    </form>
+                </div>
+                
+                {/* Footer Copyright */}
+                <div className="flex items-center justify-between text-xs text-gray-500 border-t border-white/5 pt-4">
+                    <span>© 2026 Silingan Gastro POS</span>
+                    <span className="flex items-center gap-1.5 text-emerald-400 font-medium">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                        Server Online
+                    </span>
+                </div>
+            </div>
+
+            {/* Right Side - Custom Silingan Restaurant Interior Photo */}
+            <div className="hidden md:block md:w-[52%] lg:w-[58%] relative min-h-screen bg-black overflow-hidden">
+                <img 
+                    src={`${import.meta.env.BASE_URL}silingan-interior.jpg`} 
+                    alt="Silingan Gastro Restaurant Interior" 
+                    className="w-full h-full object-cover scale-105 hover:scale-100 transition-transform duration-1000 ease-out"
+                />
+                
+                {/* Gradient darkening overlays for high luxury finish */}
+                <div className="absolute inset-0 bg-gradient-to-t from-[#0e0f12] via-[#0e0f12]/20 to-transparent"></div>
+                <div className="absolute inset-0 bg-gradient-to-r from-[#121316] via-transparent to-transparent"></div>
+            </div>
         </div>
     );
 }

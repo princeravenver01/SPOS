@@ -4,7 +4,7 @@
 
 @layer base {
   body {
-    @apply font-sans antialiased overflow-hidden text-white;
+    @apply font-sans antialiased text-white min-h-screen;
     background-color: #121212;
   }
 }

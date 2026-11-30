@@ -1,4 +1,5 @@
 import React, { createContext, useState, useContext, useEffect } from 'react';
+import { clearCashierDraft } from '../utils/draftSession';
 
 const AuthContext = createContext();
 
@@ -24,9 +25,16 @@ export const AuthProvider = ({ children }) => {
         localStorage.setItem('pos_cashier', JSON.stringify(user));
     };
 
-    const logout = () => {
+    const logout = async () => {
+        const cashierId = cashier?.id;
+        try { await fetch('/api/auth/logout', { method: 'POST' }); } catch {}
+        clearCashierDraft(sessionStorage, cashierId);
         setCashier(null);
         localStorage.removeItem('pos_cashier');
+        localStorage.removeItem('spos_token');
+        localStorage.removeItem('spos_active_draft_cart');
+        localStorage.removeItem('spos_active_draft_discount');
+        localStorage.removeItem('spos_active_draft_customer');
     };
 
     return (

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Search } from 'lucide-react';
 
-export default function AddItemModal({ isOpen, onClose, activeGridSlot, posPages, setPosPages }) {
+export default function AddItemModal({ isOpen, onClose, activeGridSlot, posPages, setPosPages, branchId, posDeviceId }) {
     const [activeTab, setActiveTab] = useState('ITEMS'); // ITEMS, CATEGORIES, DISCOUNTS
     const [searchQuery, setSearchQuery] = useState('');
     const [items, setItems] = useState([]);
@@ -15,10 +15,13 @@ export default function AddItemModal({ isOpen, onClose, activeGridSlot, posPages
         const fetchData = async () => {
             setIsLoading(true);
             try {
+                const prodUrl = branchId ? `/api/products?branch_id=${branchId}` : '/api/products';
+                const catUrl = branchId ? `/api/categories?branch_id=${branchId}` : '/api/categories';
+                const discUrl = branchId ? `/api/discounts?branch_id=${branchId}` : '/api/discounts';
                 const [itemsRes, catRes, discRes] = await Promise.all([
-                    fetch('/api/products'),
-                    fetch('/api/categories'),
-                    fetch('/api/discounts')
+                    fetch(prodUrl),
+                    fetch(catUrl),
+                    fetch(discUrl)
                 ]);
                 
                 if (itemsRes.ok) setItems(await itemsRes.json());
@@ -31,7 +34,7 @@ export default function AddItemModal({ isOpen, onClose, activeGridSlot, posPages
             }
         };
         fetchData();
-    }, [isOpen]);
+    }, [isOpen, branchId]);
 
     const handleSelect = async (type, reference_id) => {
         if (!activeGridSlot) return;
@@ -63,7 +66,7 @@ export default function AddItemModal({ isOpen, onClose, activeGridSlot, posPages
 
             if (res.ok) {
                 // Update local state by refetching pages (to get all joined data like names/colors)
-                const pagesRes = await fetch('/api/pos_pages');
+                const pagesRes = await fetch(`/api/pos_pages?branch_id=${branchId || ''}&pos_device_id=${posDeviceId || ''}`);
                 if (pagesRes.ok) {
                     setPosPages(await pagesRes.json());
                 }
@@ -90,7 +93,7 @@ export default function AddItemModal({ isOpen, onClose, activeGridSlot, posPages
             });
 
             if (res.ok) {
-                const pagesRes = await fetch('/api/pos_pages');
+                const pagesRes = await fetch(`/api/pos_pages?branch_id=${branchId || ''}&pos_device_id=${posDeviceId || ''}`);
                 if (pagesRes.ok) {
                     setPosPages(await pagesRes.json());
                 }

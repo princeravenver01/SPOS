@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { Plus, X, ArrowLeft, Search, CheckCircle, Trash2, ChevronDown, Check, Loader2, AlertTriangle } from 'lucide-react';
+import { Plus, X, ArrowLeft, Search, CheckCircle, Trash2, ChevronDown, Check, Loader2, AlertTriangle, Download, FileText } from 'lucide-react';
 import AdminLayout from './AdminLayout';
+import { exportToCSV, printReportPDF } from '../utils/exportUtils';
 
 export default function AdminInventoryCounts() {
     const [inventoryCounts, setInventoryCounts] = useState([]);
@@ -21,6 +22,7 @@ export default function AdminInventoryCounts() {
     const [toast, setToast] = useState(null);
     const [confirmModal, setConfirmModal] = useState(false);
     const [deleteModal, setDeleteModal] = useState(null);
+    const [branchChangeConfirm, setBranchChangeConfirm] = useState(null); // { targetBranchId }
 
     const showToast = (type, message) => {
         setToast({ type, message });
@@ -103,8 +105,15 @@ export default function AdminInventoryCounts() {
     // When branch changes, clear items (or re-populate if Full)
     const handleBranchChange = (e) => {
         const branchId = e.target.value;
+        if (formIc.items && formIc.items.length > 0 && String(branchId) !== String(formIc.branch_id)) {
+            setBranchChangeConfirm({ targetBranchId: branchId });
+            return;
+        }
+        applyBranchChange(branchId);
+    };
+
+    const applyBranchChange = (branchId) => {
         let newItems = [];
-        
         if (formIc.type === 'Full' && branchId) {
             const branchProducts = products.filter(p => p.branch_id == branchId);
             newItems = branchProducts.map(p => ({
@@ -118,6 +127,8 @@ export default function AdminInventoryCounts() {
         }
         
         setFormIc({ ...formIc, branch_id: branchId, items: newItems });
+        setProductSearch('');
+        setBranchChangeConfirm(null);
     };
 
     const handleSaveNew = async (status) => {
@@ -177,7 +188,14 @@ export default function AdminInventoryCounts() {
         try {
             showToast('loading', 'Completing inventory count...');
             const res = await fetch(`/api/inventory-counts/${currentIc.id}/complete`, {
-                method: 'POST'
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    items: (currentIc.items || []).map(item => ({
+                        id: item.id,
+                        counted_stock: item.counted_stock
+                    }))
+                })
             });
             if (res.ok) {
                 showToast('success', 'Inventory count completed and stock updated!');
@@ -258,6 +276,84 @@ export default function AdminInventoryCounts() {
             }
         });
     }
+
+    const handleExportIcExcel = () => {
+        if (!currentIc) return;
+        const filename = `Inventory_Count_${currentIc.ic_number || currentIc.id}`;
+        exportToCSV(filename, [
+            { label: 'Item Name', key: 'product_name' },
+            { label: 'SKU', key: 'sku' },
+            { label: 'Expected Stock', key: 'expected_stock' },
+            { label: 'Counted Stock', key: 'counted_stock', format: v => v !== null && v !== '' ? v : 'Uncounted' },
+            { 
+                label: 'Stock Difference', 
+                key: 'diff', 
+                format: (_, row) => {
+                    const exp = parseFloat(row.expected_stock) || 0;
+                    const cnt = row.counted_stock !== null && row.counted_stock !== '' ? parseFloat(row.counted_stock) : null;
+                    return cnt !== null ? cnt - exp : 'N/A';
+                }
+            },
+            { 
+                label: 'Cost Variance (PHP)', 
+                key: 'costDiff', 
+                format: (_, row) => {
+                    const exp = parseFloat(row.expected_stock) || 0;
+                    const cnt = row.counted_stock !== null && row.counted_stock !== '' ? parseFloat(row.counted_stock) : null;
+                    return cnt !== null ? ((cnt - exp) * (parseFloat(row.cost) || 0)).toFixed(2) : 'N/A';
+                }
+            }
+        ], currentIc.items || []);
+    };
+
+    const handlePrintIcPDF = () => {
+        if (!currentIc) return;
+        printReportPDF({
+            title: `Inventory Count Audit: ${currentIc.ic_number}`,
+            subtitle: `Type: ${currentIc.type} | Branch: ${currentIc.branch_name || 'N/A'} | Status: ${currentIc.status}`,
+            metadata: [
+                { label: 'Count #', value: currentIc.ic_number },
+                { label: 'Type', value: currentIc.type },
+                { label: 'Status', value: currentIc.status },
+                { label: 'Branch', value: currentIc.branch_name || '-' },
+                { label: 'Created By', value: currentIc.created_by || 'Admin' },
+                { label: 'Date', value: currentIc.created_at ? new Date(currentIc.created_at).toLocaleDateString('en-GB') : '-' }
+            ],
+            columns: [
+                { label: 'Product / Item', key: 'product_name' },
+                { label: 'SKU', key: 'sku' },
+                { label: 'Expected', key: 'expected_stock', align: 'center' },
+                { label: 'Counted', key: 'counted_stock', align: 'center', format: v => v !== null && v !== '' ? v : '—' },
+                { 
+                    label: 'Difference', 
+                    key: 'diff', 
+                    align: 'right', 
+                    format: (_, row) => {
+                        const exp = parseFloat(row.expected_stock) || 0;
+                        const cnt = row.counted_stock !== null && row.counted_stock !== '' ? parseFloat(row.counted_stock) : null;
+                        return cnt !== null ? (cnt - exp > 0 ? `+${cnt - exp}` : `${cnt - exp}`) : '—';
+                    }
+                },
+                { 
+                    label: 'Cost Variance', 
+                    key: 'costDiff', 
+                    align: 'right', 
+                    format: (_, row) => {
+                        const exp = parseFloat(row.expected_stock) || 0;
+                        const cnt = row.counted_stock !== null && row.counted_stock !== '' ? parseFloat(row.counted_stock) : null;
+                        if (cnt === null) return '—';
+                        const v = (cnt - exp) * (parseFloat(row.cost) || 0);
+                        return `PHP ${v.toFixed(2)}`;
+                    }
+                }
+            ],
+            rows: currentIc.items || [],
+            totals: [
+                { label: 'Total Stock Discrepancy', value: `${totalDifference > 0 ? `+${totalDifference}` : totalDifference} units`, isBold: true },
+                { label: 'Total Value Discrepancy', value: `PHP ${totalCostDifference.toFixed(2)}`, isBold: true }
+            ]
+        });
+    };
 
     return (
         <AdminLayout>
@@ -457,7 +553,20 @@ export default function AdminInventoryCounts() {
                                 <button onClick={() => setView('list')} className="text-gray-400 font-semibold hover:text-white transition-colors flex items-center gap-2 uppercase text-sm">
                                     <ArrowLeft size={16}/> All inventory counts
                                 </button>
-                                <div className="flex gap-4">
+                                <div className="flex items-center gap-4">
+                                    <button 
+                                        onClick={handleExportIcExcel} 
+                                        className="flex items-center gap-1.5 px-3 py-1.5 bg-[#107c41]/20 hover:bg-[#107c41]/30 border border-[#107c41]/40 text-[#2dd4bf] rounded-lg text-xs font-semibold uppercase tracking-wider transition-colors"
+                                    >
+                                        <Download size={14}/> Excel
+                                    </button>
+                                    <button 
+                                        onClick={handlePrintIcPDF} 
+                                        className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 rounded-lg text-xs font-semibold uppercase tracking-wider transition-colors"
+                                    >
+                                        <FileText size={14}/> PDF
+                                    </button>
+
                                     {currentIc.status !== 'Completed' && (
                                         <button className="text-butterscotch text-sm font-bold tracking-wider uppercase hover:text-butterscotch/80 transition-colors">Count Stock</button>
                                     )}
@@ -588,7 +697,7 @@ export default function AdminInventoryCounts() {
                         {/* Delete Modal */}
                         {deleteModal && (
                             <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center animate-fade-in">
-                                <div className="bg-[#1a1f2e] border border-white/10 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-fade-in-up">
+                                <div className="bg-charcoal border border-white/10 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-fade-in-up">
                                     <div className="flex items-center gap-4 mb-4 text-red-400">
                                         <div className="p-3 bg-red-500/20 rounded-full">
                                             <AlertTriangle size={24} />
@@ -601,6 +710,39 @@ export default function AdminInventoryCounts() {
                                     <div className="flex justify-end gap-3">
                                         <button onClick={() => setDeleteModal(null)} className="px-5 py-2.5 rounded-xl text-white font-medium hover:bg-white/10 transition-colors">Cancel</button>
                                         <button onClick={confirmDelete} className="px-5 py-2.5 rounded-xl bg-red-500 text-white font-bold hover:bg-red-600 transition-colors shadow-[0_0_15px_rgba(239,68,68,0.3)]">Delete Count</button>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Branch Change Confirmation Modal */}
+                        {branchChangeConfirm && (
+                            <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center animate-fade-in">
+                                <div className="bg-charcoal border border-white/10 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-fade-in-up">
+                                    <div className="flex items-center gap-4 mb-4 text-amber-400">
+                                        <div className="p-3 bg-amber-500/20 rounded-full">
+                                            <AlertTriangle size={24} />
+                                        </div>
+                                        <h3 className="text-xl font-bold text-white">Change Branch?</h3>
+                                    </div>
+                                    <p className="text-gray-300 mb-6 text-sm leading-relaxed">
+                                        Changing or deselecting the branch will <strong className="text-white">remove all {formIc.items?.length || 0} currently added items</strong> from this inventory count. Are you sure you want to proceed?
+                                    </p>
+                                    <div className="flex justify-end gap-3">
+                                        <button 
+                                            type="button"
+                                            onClick={() => setBranchChangeConfirm(null)} 
+                                            className="px-5 py-2.5 rounded-xl text-gray-300 font-medium hover:bg-white/10 transition-colors"
+                                        >
+                                            Cancel
+                                        </button>
+                                        <button 
+                                            type="button"
+                                            onClick={() => applyBranchChange(branchChangeConfirm.targetBranchId)} 
+                                            className="px-5 py-2.5 rounded-xl bg-butterscotch hover:bg-butterscotch/90 text-charcoal font-bold transition-colors shadow-[0_0_15px_rgba(251,189,5,0.2)]"
+                                        >
+                                            Yes, Remove Items
+                                        </button>
                                     </div>
                                 </div>
                             </div>

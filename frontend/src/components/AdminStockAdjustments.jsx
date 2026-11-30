@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { Settings, Plus, X, ArrowLeft, Search, CheckCircle, Trash2, ChevronDown, Loader2, AlertTriangle } from 'lucide-react';
+import { Settings, Plus, X, ArrowLeft, Search, CheckCircle, Trash2, ChevronDown, Loader2, AlertTriangle, Download, FileText } from 'lucide-react';
 import AdminLayout from './AdminLayout';
+import { exportToCSV, printReportPDF } from '../utils/exportUtils';
 
 export default function AdminStockAdjustments() {
     const [stockAdjustments, setStockAdjustments] = useState([]);
@@ -19,6 +20,7 @@ export default function AdminStockAdjustments() {
     });
 
     const [productSearch, setProductSearch] = useState('');
+    const [branchChangeConfirm, setBranchChangeConfirm] = useState(null); // { targetBranchId }
     const [toast, setToast] = useState(null);
 
     const showToast = (type, message) => {
@@ -106,6 +108,25 @@ export default function AdminStockAdjustments() {
         }
     };
 
+    const handleBranchChange = (newBranchId) => {
+        if (formSa.items && formSa.items.length > 0 && String(newBranchId) !== String(formSa.branch_id)) {
+            setBranchChangeConfirm({ targetBranchId: newBranchId });
+            return;
+        }
+        applyBranchChange(newBranchId);
+    };
+
+    const applyBranchChange = (newBranchId) => {
+        const shouldClearItems = !newBranchId || (formSa.branch_id && String(newBranchId) !== String(formSa.branch_id));
+        setFormSa({
+            ...formSa,
+            branch_id: newBranchId,
+            items: shouldClearItems ? [] : formSa.items
+        });
+        setProductSearch('');
+        setBranchChangeConfirm(null);
+    };
+
     const addProductToSa = async (product) => {
         if (!formSa.branch_id) {
             return showToast('error', "Please select a branch first.");
@@ -153,6 +174,41 @@ export default function AdminStockAdjustments() {
         if (formSa.reason === 'Loss' || formSa.reason === 'Damage') return 'Remove stock';
         if (formSa.reason === 'Inventory count') return 'Counted stock';
         return 'Quantity';
+    };
+
+    const handleExportSaExcel = () => {
+        if (!currentSa) return;
+        const filename = `Stock_Adjustment_${currentSa.sa_number || currentSa.id}`;
+        exportToCSV(filename, [
+            { label: 'Item Name', key: 'product_name' },
+            { label: 'SKU', key: 'sku' },
+            { label: 'Adjusted Quantity', key: 'quantity_adjusted' }
+        ], currentSa.items || []);
+    };
+
+    const handlePrintSaPDF = () => {
+        if (!currentSa) return;
+        printReportPDF({
+            title: `Stock Adjustment: ${currentSa.sa_number}`,
+            subtitle: `Reason: ${currentSa.reason} | Branch: ${currentSa.branch_name || 'N/A'}`,
+            metadata: [
+                { label: 'Adjustment #', value: currentSa.sa_number },
+                { label: 'Reason', value: currentSa.reason },
+                { label: 'Date', value: currentSa.sa_date ? new Date(currentSa.sa_date).toLocaleDateString('en-GB') : '-' },
+                { label: 'Adjusted By', value: currentSa.adjusted_by || 'Admin' },
+                { label: 'Branch', value: currentSa.branch_name || '-' },
+                { label: 'Notes', value: currentSa.notes || 'None' }
+            ],
+            columns: [
+                { label: 'Product / Item', key: 'product_name' },
+                { label: 'SKU', key: 'sku' },
+                { label: 'Adjusted Quantity', key: 'quantity_adjusted', align: 'center' }
+            ],
+            rows: currentSa.items || [],
+            totals: [
+                { label: 'Total Adjusted Units', value: `${currentSa.total_adjusted || 0} units`, isBold: true }
+            ]
+        });
     };
 
     return (
@@ -226,7 +282,20 @@ export default function AdminStockAdjustments() {
                                 <button onClick={() => setView('list')} className="text-gray-400 font-semibold hover:text-white transition-colors flex items-center gap-2 uppercase text-sm">
                                     <ArrowLeft size={16}/> All stock adjustments
                                 </button>
-                                <div className="flex items-center gap-6">
+                                <div className="flex items-center gap-4">
+                                    <button 
+                                        onClick={handleExportSaExcel} 
+                                        className="flex items-center gap-1.5 px-3 py-1.5 bg-[#107c41]/20 hover:bg-[#107c41]/30 border border-[#107c41]/40 text-[#2dd4bf] rounded-lg text-xs font-semibold uppercase tracking-wider transition-colors"
+                                    >
+                                        <Download size={14}/> Excel
+                                    </button>
+                                    <button 
+                                        onClick={handlePrintSaPDF} 
+                                        className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 rounded-lg text-xs font-semibold uppercase tracking-wider transition-colors"
+                                    >
+                                        <FileText size={14}/> PDF
+                                    </button>
+                                    
                                     <div className="relative group flex items-center h-full py-2 -my-2">
                                         <button className="text-xs font-bold text-gray-400 hover:text-white uppercase tracking-wider flex items-center gap-1">
                                             More <ChevronDown size={14}/>
@@ -310,7 +379,7 @@ export default function AdminStockAdjustments() {
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-x-12 gap-y-6 mb-10">
                                     <div>
                                         <label className="block text-gray-400 font-medium mb-1">Branch</label>
-                                        <select value={formSa.branch_id} onChange={e=>setFormSa({...formSa, branch_id: e.target.value, items: []})} className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch transition-colors appearance-none">
+                                        <select value={formSa.branch_id} onChange={e=>handleBranchChange(e.target.value)} className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch transition-colors appearance-none cursor-pointer">
                                             <option value="" className="text-gray-900">Select a branch</option>
                                             {branches.map(b => <option key={b.id} value={b.id} className="text-gray-900">{b.name}</option>)}
                                         </select>
@@ -409,6 +478,39 @@ export default function AdminStockAdjustments() {
                                     <button type="submit" className="bg-butterscotch hover:bg-butterscotch/90 text-charcoal font-bold px-8 py-2.5 rounded-lg shadow-lg transition-transform hover:scale-105 active:scale-95 uppercase text-sm tracking-wide">Adjust</button>
                                 </div>
                             </form>
+                        </div>
+                    </div>
+                )}
+
+                {/* Branch Change Confirmation Modal */}
+                {branchChangeConfirm && (
+                    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center animate-fade-in">
+                        <div className="bg-charcoal border border-white/10 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-fade-in-up">
+                            <div className="flex items-center gap-4 mb-4 text-amber-400">
+                                <div className="p-3 bg-amber-500/20 rounded-full">
+                                    <AlertTriangle size={24} />
+                                </div>
+                                <h3 className="text-xl font-bold text-white">Change Branch?</h3>
+                            </div>
+                            <p className="text-gray-300 mb-6 text-sm leading-relaxed">
+                                Changing or deselecting the branch will <strong className="text-white">remove all {formSa.items?.length || 0} currently added items</strong> from this stock adjustment. Are you sure you want to proceed?
+                            </p>
+                            <div className="flex justify-end gap-3">
+                                <button 
+                                    type="button"
+                                    onClick={() => setBranchChangeConfirm(null)} 
+                                    className="px-5 py-2.5 rounded-xl text-gray-300 font-medium hover:bg-white/10 transition-colors"
+                                >
+                                    Cancel
+                                </button>
+                                <button 
+                                    type="button"
+                                    onClick={() => applyBranchChange(branchChangeConfirm.targetBranchId)} 
+                                    className="px-5 py-2.5 rounded-xl bg-butterscotch hover:bg-butterscotch/90 text-charcoal font-bold transition-colors shadow-[0_0_15px_rgba(251,189,5,0.2)]"
+                                >
+                                    Yes, Remove Items
+                                </button>
+                            </div>
                         </div>
                     </div>
                 )}

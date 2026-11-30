@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Users, Plus, ShieldCheck, UserCog, Trash2, Edit2, Loader2, AlertTriangle, CheckCircle } from 'lucide-react';
+import { Users, Plus, ShieldCheck, UserCog, Trash2, Edit2, Loader2, AlertTriangle, CheckCircle, Mail, Bell } from 'lucide-react';
 import AdminLayout from './AdminLayout';
 
 export default function AdminEmployees() {
@@ -9,8 +9,9 @@ export default function AdminEmployees() {
     const [editingEmployeeId, setEditingEmployeeId] = useState(null);
     const [roles, setRoles] = useState([]);
     const [branches, setBranches] = useState([]);
+    const [posDevices, setPosDevices] = useState([]);
     const [newEmployee, setNewEmployee] = useState({
-        name: '', email: '', phone: '', role_id: '', username: '', pin: '', password: '', branch_ids: []
+        name: '', email: '', phone: '', role_id: '', username: '', pin: '', password: '', email_notifications: false, branch_ids: [], pos_device_ids: []
     });
     const [toast, setToast] = useState(null);
     const [deleteModal, setDeleteModal] = useState(null);
@@ -26,7 +27,18 @@ export default function AdminEmployees() {
         fetchEmployees();
         fetchRoles();
         fetchBranches();
+        fetchPosDevices();
     }, []);
+
+    const fetchPosDevices = async () => {
+        try {
+            const res = await fetch('/api/pos-devices');
+            const data = await res.json();
+            setPosDevices(data);
+        } catch (err) {
+            console.error('Failed to fetch POS devices', err);
+        }
+    };
 
     const fetchRoles = async () => {
         try {
@@ -103,7 +115,7 @@ export default function AdminEmployees() {
             fetchEmployees();
             setIsAdding(false);
             setEditingEmployeeId(null);
-            setNewEmployee({ name: '', email: '', phone: '', role_id: roles.length > 0 ? roles[0].id : '', username: '', pin: '', password: '', branch_ids: [] });
+            setNewEmployee({ name: '', email: '', phone: '', role_id: roles.length > 0 ? roles[0].id : '', username: '', pin: '', password: '', email_notifications: false, branch_ids: [], pos_device_ids: [] });
             showToast('success', editingEmployeeId ? 'Employee updated successfully!' : 'Employee saved successfully!');
         } catch (err) {
             console.error(err);
@@ -121,7 +133,9 @@ export default function AdminEmployees() {
             username: employee.username || '',
             pin: '', // Leave blank to keep current
             password: '', // Leave blank to keep current
-            branch_ids: employee.branch_ids || []
+            email_notifications: Boolean(employee.email_notifications),
+            branch_ids: employee.branch_ids || [],
+            pos_device_ids: employee.pos_device_ids || []
         });
         setIsAdding(true);
         window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -130,7 +144,7 @@ export default function AdminEmployees() {
     const handleCancel = () => {
         setIsAdding(false);
         setEditingEmployeeId(null);
-        setNewEmployee({ name: '', email: '', phone: '', role_id: roles.length > 0 ? roles[0].id : '', username: '', pin: '', password: '', branch_ids: [] });
+        setNewEmployee({ name: '', email: '', phone: '', role_id: roles.length > 0 ? roles[0].id : '', username: '', pin: '', password: '', email_notifications: false, branch_ids: [], pos_device_ids: [] });
     };
 
     const confirmDelete = async () => {
@@ -222,7 +236,7 @@ export default function AdminEmployees() {
                                     </div>
                                 </div>
 
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
                                     <div>
                                         <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">Email Address</label>
                                         <input type="email" value={newEmployee.email} onChange={e => setNewEmployee({...newEmployee, email: e.target.value})} className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch transition-colors" placeholder="e.g. maria@example.com" />
@@ -231,6 +245,25 @@ export default function AdminEmployees() {
                                         <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">Phone Number *</label>
                                         <input required type="text" value={newEmployee.phone} onChange={e => setNewEmployee({...newEmployee, phone: e.target.value})} className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch transition-colors" placeholder="e.g. 0917-XXX-XXXX" />
                                     </div>
+                                </div>
+
+                                <div className="mb-8 p-4 bg-butterscotch/5 border border-butterscotch/20 rounded-xl">
+                                    <label className="flex items-start gap-3 cursor-pointer">
+                                        <input 
+                                            type="checkbox" 
+                                            checked={!!newEmployee.email_notifications} 
+                                            onChange={e => setNewEmployee({...newEmployee, email_notifications: e.target.checked})}
+                                            className="w-5 h-5 mt-0.5 accent-butterscotch rounded cursor-pointer"
+                                        />
+                                        <div>
+                                            <span className="text-white font-semibold text-sm flex items-center gap-2">
+                                                <Bell size={16} className="text-butterscotch" /> Enable Email Notifications
+                                            </span>
+                                            <p className="text-gray-400 text-xs mt-1">
+                                                Automatically email this employee for <strong>Shift Starts & Closures</strong> (all branches & POS devices), <strong>Daily End-of-Day Sales Reports</strong> (at 11:59 PM), and <strong>Low Stock Threshold Alerts</strong>.
+                                            </p>
+                                        </div>
+                                    </label>
                                 </div>
 
                                 <div className="mb-8">
@@ -248,7 +281,10 @@ export default function AdminEmployees() {
                                                             if (e.target.checked) {
                                                                 setNewEmployee({...newEmployee, branch_ids: [...newEmployee.branch_ids, branch.id]});
                                                             } else {
-                                                                setNewEmployee({...newEmployee, branch_ids: newEmployee.branch_ids.filter(id => id !== branch.id)});
+                                                                const newBranchIds = newEmployee.branch_ids.filter(id => id !== branch.id);
+                                                                const branchDeviceIds = posDevices.filter(pd => pd.branch_id === branch.id).map(pd => pd.id);
+                                                                const newDeviceIds = newEmployee.pos_device_ids.filter(id => !branchDeviceIds.includes(id));
+                                                                setNewEmployee({...newEmployee, branch_ids: newBranchIds, pos_device_ids: newDeviceIds});
                                                             }
                                                         }}
                                                     />
@@ -261,6 +297,44 @@ export default function AdminEmployees() {
                                         })}
                                     </div>
                                 </div>
+
+                                {hasPosAccess(newEmployee.role_id) && newEmployee.branch_ids.length > 0 && (
+                                    <div className="mb-8 p-4 bg-black/20 border border-white/10 rounded-xl">
+                                        <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">Assigned POS Devices</label>
+                                        <p className="text-xs text-gray-500 mb-4">Select which specific POS terminals this cashier can log into within their assigned branches.</p>
+                                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                                            {posDevices.filter(pd => newEmployee.branch_ids.includes(pd.branch_id)).map(device => {
+                                                const isChecked = newEmployee.pos_device_ids.includes(device.id);
+                                                const branchName = branches.find(b => b.id === device.branch_id)?.name;
+                                                return (
+                                                    <label key={device.id} className={`flex flex-col p-3 rounded-lg border cursor-pointer transition-colors ${isChecked ? 'border-butterscotch bg-butterscotch/10' : 'border-white/10 bg-black/40 hover:border-white/30'}`}>
+                                                        <div className="flex items-center gap-3">
+                                                            <input 
+                                                                type="checkbox"
+                                                                className="hidden"
+                                                                checked={isChecked}
+                                                                onChange={(e) => {
+                                                                    if (e.target.checked) {
+                                                                        setNewEmployee({...newEmployee, pos_device_ids: [...newEmployee.pos_device_ids, device.id]});
+                                                                    } else {
+                                                                        setNewEmployee({...newEmployee, pos_device_ids: newEmployee.pos_device_ids.filter(id => id !== device.id)});
+                                                                    }
+                                                                }}
+                                                            />
+                                                            <div className={`w-5 h-5 shrink-0 rounded flex items-center justify-center border ${isChecked ? 'bg-butterscotch border-butterscotch' : 'border-gray-500'}`}>
+                                                                {isChecked && <CheckCircle size={14} className="text-charcoal" />}
+                                                            </div>
+                                                            <div className="flex flex-col">
+                                                                <span className={`text-sm ${isChecked ? 'text-white font-medium' : 'text-gray-300'}`}>{device.name}</span>
+                                                                <span className="text-[10px] text-gray-500">{branchName}</span>
+                                                            </div>
+                                                        </div>
+                                                    </label>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                )}
 
                                 {hasBackofficeAccess(newEmployee.role_id) && (
                                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8 p-4 bg-purple-500/5 border border-purple-500/20 rounded-xl">
@@ -324,6 +398,11 @@ export default function AdminEmployees() {
                                     <div className="space-y-1">
                                         <p className="text-sm text-gray-300"><span className="text-gray-500 w-16 inline-block">Phone:</span> {emp.phone}</p>
                                         {emp.email && <p className="text-sm text-gray-300"><span className="text-gray-500 w-16 inline-block">Email:</span> {emp.email}</p>}
+                                        {emp.email_notifications ? (
+                                            <p className="text-xs text-amber-400/90 flex items-center gap-1.5 pt-1">
+                                                <Bell size={13} className="text-butterscotch" /> Email Alerts Enabled (Shifts, Sales & Stock)
+                                            </p>
+                                        ) : null}
                                         {emp.branch_ids && emp.branch_ids.length > 0 && (
                                             <p className="text-sm text-gray-300">
                                                 <span className="text-gray-500 w-16 inline-block">Branches:</span> 

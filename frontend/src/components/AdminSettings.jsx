@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { Settings, ChevronDown, Check, Store, Image as ImageIcon, ArrowLeft, Trash2, Monitor, Loader2, AlertTriangle, CheckCircle, Printer, Wifi, RefreshCw } from 'lucide-react';
+import { Settings, ChevronDown, Check, Store, Image as ImageIcon, ArrowLeft, Trash2, Monitor, Loader2, AlertTriangle, CheckCircle, Printer, Wifi, RefreshCw, Copy } from 'lucide-react';
 import AdminLayout from './AdminLayout';
 import TableMapper from './TableMapper';
 import { provinces, getCityMunByProvince, getBarangayByMun } from 'phil-reg-prov-mun-brgy';
+import { normalizeTax } from '../utils/taxData';
 
 const MultiSelectDropdown = ({ options, selected, onChange, placeholder }) => {
     const [isOpen, setIsOpen] = useState(false);
@@ -99,8 +100,6 @@ export default function AdminSettings() {
     const [features, setFeatures] = useState({
         shifts: true,
         openTickets: true,
-        kitchenPrinters: false,
-        customerDisplays: false,
         diningOptions: true,
         lowStockNotification: true,
         negativeStockAlerts: true,
@@ -138,7 +137,7 @@ export default function AdminSettings() {
     const [newBranch, setNewBranch] = useState({
         name: '', address: '', provCode: '', cityCode: '', brgyCode: '',
         provinceName: '', cityName: '', brgyName: '',
-        postalCode: '', phone: '', description: ''
+        postalCode: '', phone: '', dashboard_pin: '1234', description: ''
     });
     const [editingBranchId, setEditingBranchId] = useState(null);
 
@@ -157,15 +156,22 @@ export default function AdminSettings() {
         ip_address: '',
         port: 9100,
         paper_width: '58mm',
-        branch_id: '',
+        pos_device_id: '',
         auto_print: true
     });
     const [testingPrinterId, setTestingPrinterId] = useState(null);
+    const [editingPrinterId, setEditingPrinterId] = useState(null);
     const [testResults, setTestResults] = useState({});
 
     // POS Devices State
     const [posDevices, setPosDevices] = useState([]);
     const [newPosDevice, setNewPosDevice] = useState({ name: '', branchId: '' });
+
+    // Branch selection state for isolated tabs
+    const [managingDiningForBranchId, setManagingDiningForBranchId] = useState(null);
+    const [managingPaymentsForBranchId, setManagingPaymentsForBranchId] = useState(null);
+    const [managingOpenTicketsForBranchId, setManagingOpenTicketsForBranchId] = useState(null);
+    const [copyModal, setCopyModal] = useState(null); // { item, type: 'dining' | 'payment', targetBranchId }
 
     // Dining Options State
     const [diningOptionsList, setDiningOptionsList] = useState([]);
@@ -186,6 +192,14 @@ export default function AdminSettings() {
         } catch (err) {
             console.error('Failed to fetch areas', err);
         }
+    };
+
+    const getPosUrl = (path) => {
+        if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+            return `http://${window.location.hostname}:5173${path}`;
+        }
+        const posHost = window.location.hostname.replace(/^admin\./, 'pos.');
+        return `${window.location.protocol}//${posHost}${path}`;
     };
 
     const handleAddArea = async (e) => {
@@ -259,12 +273,12 @@ export default function AdminSettings() {
     };
 
     // --- API helpers ---
-    const saveSetting = async (key, value) => {
+    const saveSetting = async (key, value, branchId = null) => {
         try {
             await fetch('/api/settings', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ key, value })
+                body: JSON.stringify({ key, value, branch_id: branchId })
             });
         } catch (err) {
             console.error('Failed to save setting', key, err);
@@ -319,15 +333,16 @@ export default function AdminSettings() {
         try {
             const res = await fetch('/api/taxes');
             const data = await res.json();
-            setTaxes(data);
+            setTaxes(Array.isArray(data) ? data.map(normalizeTax) : []);
         } catch (err) {
             console.error('Failed to fetch taxes', err);
         }
     };
 
-    const fetchPayments = async () => {
+    const fetchPayments = async (branchId = managingPaymentsForBranchId) => {
         try {
-            const res = await fetch('/api/payments');
+            const url = branchId ? `/api/payments?branch_id=${branchId}` : '/api/payments';
+            const res = await fetch(url);
             const data = await res.json();
             setPaymentTypes(data);
         } catch (err) {
@@ -335,13 +350,35 @@ export default function AdminSettings() {
         }
     };
 
-    const fetchDiningOptions = async () => {
+    const fetchDiningOptions = async (branchId = managingDiningForBranchId) => {
         try {
-            const res = await fetch('/api/dining-options');
+            const url = branchId ? `/api/dining-options?branch_id=${branchId}` : '/api/dining-options';
+            const res = await fetch(url);
             const data = await res.json();
             setDiningOptionsList(data);
         } catch (err) {
             console.error('Failed to fetch dining options', err);
+        }
+    };
+
+    const fetchOpenTicketsForBranch = async (branchId) => {
+        if (!branchId) return;
+        try {
+            const res = await fetch(`/api/settings?branch_id=${branchId}`);
+            const data = await res.json();
+            if (data.openTicketsConfig) {
+                try {
+                    let parsed = JSON.parse(data.openTicketsConfig);
+                    if (typeof parsed === 'string') parsed = JSON.parse(parsed);
+                    setOpenTicketsConfig(parsed);
+                } catch {
+                    setOpenTicketsConfig({ usePredefined: false, predefinedTickets: [] });
+                }
+            } else {
+                setOpenTicketsConfig({ usePredefined: false, predefinedTickets: [] });
+            }
+        } catch (err) {
+            console.error('Failed to fetch branch open tickets', err);
         }
     };
 
@@ -385,12 +422,16 @@ export default function AdminSettings() {
     const handleAddPayment = async (e) => {
         e.preventDefault();
         if (!newPayment.name) return;
+        if (!managingPaymentsForBranchId) {
+            showToast('error', 'Please select a branch first');
+            return;
+        }
         
         try {
             const payload = {
                 type: newPayment.type,
                 name: newPayment.name,
-                branch_id: newPayment.branch ? parseInt(newPayment.branch) : null
+                branch_id: parseInt(managingPaymentsForBranchId, 10)
             };
 
             const res = await fetch('/api/payments', {
@@ -400,11 +441,12 @@ export default function AdminSettings() {
             });
 
             if (res.ok) {
-                await fetchPayments();
+                await fetchPayments(managingPaymentsForBranchId);
                 setNewPayment({ type: 'card', name: '', branch: '' });
                 showToast('Payment type saved successfully');
             } else {
-                showToast('error', 'Failed to save payment type');
+                const errData = await res.json().catch(() => ({}));
+                showToast('error', errData.error || 'Failed to save payment type');
             }
         } catch (err) {
             console.error(err);
@@ -417,7 +459,7 @@ export default function AdminSettings() {
             name: 'this payment type',
             onConfirm: async () => {
                 await fetch(`/api/payments/${id}`, { method: 'DELETE' });
-                await fetchPayments();
+                await fetchPayments(managingPaymentsForBranchId);
                 showToast('success', 'Payment type removed');
             }
         });
@@ -426,23 +468,32 @@ export default function AdminSettings() {
     const handleAddDiningOption = async (e) => {
         e.preventDefault();
         if (!newDiningOptionName) return;
+        if (!managingDiningForBranchId) {
+            showToast('error', 'Please select a branch first');
+            return;
+        }
         
         try {
             const res = await fetch('/api/dining-options', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name: newDiningOptionName })
+                body: JSON.stringify({ 
+                    name: newDiningOptionName,
+                    branch_id: parseInt(managingDiningForBranchId, 10)
+                })
             });
 
             if (res.ok) {
-                await fetchDiningOptions();
+                await fetchDiningOptions(managingDiningForBranchId);
                 setNewDiningOptionName('');
                 showToast('Dining option added successfully');
             } else {
-                showToast('error', 'Failed to save dining option or it already exists');
+                const errData = await res.json().catch(() => ({}));
+                showToast('error', errData.error || 'Failed to save dining option or it already exists in this branch');
             }
         } catch (err) {
             console.error(err);
+            showToast('error', 'Network error adding dining option');
         }
     };
 
@@ -451,10 +502,43 @@ export default function AdminSettings() {
             name: 'this dining option',
             onConfirm: async () => {
                 await fetch(`/api/dining-options/${id}`, { method: 'DELETE' });
-                await fetchDiningOptions();
+                await fetchDiningOptions(managingDiningForBranchId);
                 showToast('success', 'Dining option removed');
             }
         });
+    };
+
+    const confirmCopy = async () => {
+        if (!copyModal || !copyModal.targetBranchId) {
+            showToast('error', 'Please select a target branch.');
+            return;
+        }
+
+        try {
+            showToast('loading', `Copying ${copyModal.type === 'dining' ? 'dining option' : 'payment type'}...`);
+            const endpoint = copyModal.type === 'dining' 
+                ? `/api/dining-options/${copyModal.item.id}/copy` 
+                : `/api/payments/${copyModal.item.id}/copy`;
+
+            const res = await fetch(endpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ target_branch_ids: [parseInt(copyModal.targetBranchId, 10)] })
+            });
+
+            const data = await res.json();
+            if (!res.ok) {
+                showToast('error', data.error || 'Failed to copy.');
+                return;
+            }
+
+            const targetBranchName = branches.find(b => b.id === Number(copyModal.targetBranchId))?.name || 'target branch';
+            setCopyModal(null);
+            showToast('success', `Successfully copied to ${targetBranchName}!`);
+        } catch (err) {
+            console.error(err);
+            showToast('error', 'Network error during copy.');
+        }
     };
 
     const handleAddTax = async (e) => {
@@ -509,12 +593,13 @@ export default function AdminSettings() {
                     setReceiptSettings({
                         logoFile: null,
                         logoUrl: data.logo_url,
+                        storeName: data.store_name || '',
                         header: data.header_text || '',
                         footer: data.footer_text || '',
                         showCustomerInfo: data.show_customer_info === 1 || data.show_customer_info === true
                     });
                 } else {
-                    setReceiptSettings({ logoFile: null, logoUrl: null, header: '', footer: '', showCustomerInfo: true });
+                    setReceiptSettings({ logoFile: null, logoUrl: null, storeName: '', header: '', footer: '', showCustomerInfo: true });
                 }
             } catch (err) {
                 console.error('Failed to fetch receipt settings', err);
@@ -533,6 +618,7 @@ export default function AdminSettings() {
         try {
             const formData = new FormData();
             formData.append('branch_id', managingReceiptsBranchId);
+            formData.append('store_name', receiptSettings.storeName || '');
             formData.append('header_text', receiptSettings.header);
             formData.append('footer_text', receiptSettings.footer);
             formData.append('show_customer_info', receiptSettings.showCustomerInfo);
@@ -602,11 +688,36 @@ export default function AdminSettings() {
             
             fetchBranches();
             setEditingBranchId(null);
-            setNewBranch({ name: '', address: '', provCode: '', cityCode: '', brgyCode: '', provinceName: '', cityName: '', brgyName: '', postalCode: '', phone: '', description: '' });
+            setNewBranch({ name: '', address: '', provCode: '', cityCode: '', brgyCode: '', provinceName: '', cityName: '', brgyName: '', postalCode: '', phone: '', dashboard_pin: '1234', description: '' });
         } catch (err) {
             console.error('Failed to save branch', err);
             showToast('error', 'Failed to save branch');
         }
+    };
+
+    const handleEditBranch = (branch) => {
+        setEditingBranchId(branch.id);
+        setNewBranch({
+            name: branch.name || '',
+            address: branch.address || '',
+            provCode: branch.provCode || '',
+            cityCode: branch.cityCode || '',
+            brgyCode: branch.brgyCode || '',
+            provinceName: branch.provinceName || '',
+            cityName: branch.cityName || '',
+            brgyName: branch.brgyName || '',
+            postalCode: branch.postalCode || '',
+            phone: branch.phone || '',
+            dashboard_pin: branch.dashboard_pin || '1234',
+            description: branch.description || ''
+        });
+        const element = document.getElementById('branch-form');
+        if (element) element.scrollIntoView({ behavior: 'smooth' });
+    };
+
+    const handleCancelEditBranch = () => {
+        setEditingBranchId(null);
+        setNewBranch({ name: '', address: '', provCode: '', cityCode: '', brgyCode: '', provinceName: '', cityName: '', brgyName: '', postalCode: '', phone: '', dashboard_pin: '1234', description: '' });
     };
 
     const handleAddPosDevice = async (e) => {
@@ -626,9 +737,10 @@ export default function AdminSettings() {
             if (res.ok) {
                 await fetchPosDevices();
                 setNewPosDevice({ name: '', branchId: '' });
-                showToast('POS Device added successfully');
+                showToast('success', 'POS Device added successfully');
             } else {
-                showToast('error', 'Failed to save POS device');
+                const errData = await res.json().catch(() => ({}));
+                showToast('error', errData.error || 'Failed to save POS device');
             }
         } catch (err) {
             console.error(err);
@@ -655,10 +767,15 @@ export default function AdminSettings() {
         }
 
         try {
+            const payload = { ...newPrinter };
+            if (editingPrinterId) {
+                payload.id = editingPrinterId;
+            }
+
             const res = await fetch('/api/printers', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(newPrinter)
+                body: JSON.stringify(payload)
             });
 
             if (res.ok) {
@@ -669,10 +786,11 @@ export default function AdminSettings() {
                     ip_address: '',
                     port: 9100,
                     paper_width: '58mm',
-                    branch_id: '',
+                    pos_device_id: '',
                     auto_print: true
                 });
-                showToast('Printer configured successfully');
+                setEditingPrinterId(null);
+                showToast(editingPrinterId ? 'Printer updated successfully' : 'Printer configured successfully');
             } else {
                 const data = await res.json();
                 showToast('error', data.error || 'Failed to save printer');
@@ -681,6 +799,33 @@ export default function AdminSettings() {
             console.error(err);
             showToast('error', 'Failed to save printer');
         }
+    };
+
+    const handleEditPrinter = (printer) => {
+        setEditingPrinterId(printer.id);
+        setNewPrinter({
+            name: printer.name || '',
+            type: printer.type || 'counter',
+            ip_address: printer.ip_address || '',
+            port: printer.port || 9100,
+            paper_width: printer.paper_width || '58mm',
+            pos_device_id: printer.pos_device_id || '',
+            auto_print: printer.auto_print === 1 || printer.auto_print === true
+        });
+        document.getElementById('printer-form')?.scrollIntoView({ behavior: 'smooth' });
+    };
+
+    const handleCancelEditPrinter = () => {
+        setEditingPrinterId(null);
+        setNewPrinter({
+            name: '',
+            type: 'counter',
+            ip_address: '',
+            port: 9100,
+            paper_width: '58mm',
+            pos_device_id: '',
+            auto_print: true
+        });
     };
 
     const handleDeletePrinter = async (id) => {
@@ -744,30 +889,6 @@ export default function AdminSettings() {
         }
     };
 
-    const handleEditBranch = (branch) => {
-        setEditingBranchId(branch.id);
-        setNewBranch({
-            name: branch.name || '',
-            address: branch.address || '',
-            provCode: branch.provCode || '',
-            cityCode: branch.cityCode || '',
-            brgyCode: branch.brgyCode || '',
-            provinceName: branch.province || '',
-            cityName: branch.city || '',
-            brgyName: branch.barangay || '',
-            postalCode: branch.postalCode || '',
-            phone: branch.phone || '',
-            description: branch.description || ''
-        });
-        // Scroll to top of the form smoothly
-        document.getElementById('branch-form')?.scrollIntoView({ behavior: 'smooth' });
-    };
-
-    const handleCancelEditBranch = () => {
-        setEditingBranchId(null);
-        setNewBranch({ name: '', address: '', provCode: '', cityCode: '', brgyCode: '', provinceName: '', cityName: '', brgyName: '', postalCode: '', phone: '', description: '' });
-    };
-
     const ToggleSwitch = ({ active, onClick }) => (
         <button 
             onClick={onClick}
@@ -791,7 +912,7 @@ export default function AdminSettings() {
                     
                     {/* Settings Navigation */}
                     <div className="w-64 shrink-0 flex flex-col gap-2 overflow-y-auto custom-scrollbar pr-2 pb-8">
-                        {['Features', ...(features.openTickets ? ['Open Tickets'] : []), ...(features.diningOptions ? ['Dining Options'] : []), 'Payment Types', 'Taxes', 'Receipt', 'Printers', 'Branches', 'Tables', 'POS Devices', 'Billing & Subscriptions', 'Loyalty'].map(tab => (
+                        {['Features', ...(features.openTickets ? ['Open Tickets'] : []), ...(features.diningOptions ? ['Dining Options'] : []), 'Payment Types', 'Taxes', 'Receipt', 'Branches', 'Tables', 'POS Devices', 'Billing & Subscriptions', 'Loyalty'].map(tab => (
                             <button
                                 key={tab}
                                 onClick={() => setActiveTab(tab)}
@@ -831,23 +952,6 @@ export default function AdminSettings() {
                                         <ToggleSwitch active={features.openTickets} onClick={() => toggleFeature('openTickets')} />
                                     </div>
 
-                                    {/* Kitchen Printers */}
-                                    <div className="flex items-center justify-between p-4 bg-charcoal-dark/30 rounded-xl border border-charcoal-light/50 hover:border-charcoal-light transition-colors">
-                                        <div>
-                                            <div className="font-bold text-white mb-1">Kitchen Printers</div>
-                                            <div className="text-sm text-gray-400">Send orders to a kitchen printer or display automatically.</div>
-                                        </div>
-                                        <ToggleSwitch active={features.kitchenPrinters} onClick={() => toggleFeature('kitchenPrinters')} />
-                                    </div>
-
-                                    {/* Customer Displays */}
-                                    <div className="flex items-center justify-between p-4 bg-charcoal-dark/30 rounded-xl border border-charcoal-light/50 hover:border-charcoal-light transition-colors">
-                                        <div>
-                                            <div className="font-bold text-white mb-1">Customer Displays</div>
-                                            <div className="text-sm text-gray-400">Display order information to customers at the time of purchase.</div>
-                                        </div>
-                                        <ToggleSwitch active={features.customerDisplays} onClick={() => toggleFeature('customerDisplays')} />
-                                    </div>
 
                                     {/* Dining Options */}
                                     <div className="flex items-center justify-between p-4 bg-charcoal-dark/30 rounded-xl border border-charcoal-light/50 hover:border-charcoal-light transition-colors">
@@ -890,218 +994,358 @@ export default function AdminSettings() {
                         )}
 
                         {activeTab === 'Open Tickets' && (
-                            <div className="max-w-2xl">
-                                <h3 className="text-xl font-bold text-white mb-6 pb-4 border-b border-white/10">Open Tickets Configuration</h3>
-                                
-                                <div className="flex items-center justify-between p-5 glass-card rounded-xl mb-6">
-                                    <div>
-                                        <div className="font-bold text-white mb-1">Use predefined tickets</div>
-                                        <div className="text-sm text-gray-400 max-w-md">This feature allows you to quickly assign names to open tickets. For example, Table 1, Table 2, etc. <span className="text-butterscotch cursor-pointer ml-1 hover:underline">Learn more</span></div>
-                                    </div>
-                                    <ToggleSwitch 
-                                        active={openTicketsConfig.usePredefined} 
-                                        onClick={() => {
-                                            const newConfig = { ...openTicketsConfig, usePredefined: !openTicketsConfig.usePredefined };
-                                            setOpenTicketsConfig(newConfig);
-                                            saveSetting('openTicketsConfig', newConfig);
-                                        }} 
-                                    />
-                                </div>
-
-                                <div className="glass-card p-6 rounded-xl">
-                                    <h4 className="font-bold text-gray-300 mb-4 text-sm uppercase tracking-wider">Predefined Tickets</h4>
-                                    
-                                    <div className="space-y-2 mb-6">
-                                        {openTicketsConfig.predefinedTickets.map((ticket, index) => (
-                                            <div key={index} className="flex items-center justify-between p-3 bg-charcoal-dark/50 rounded-lg border border-charcoal-light/30">
-                                                <div className="flex items-center gap-3">
-                                                    <div className="text-gray-500 cursor-grab">≡</div>
-                                                    <div className="text-white font-medium">{ticket}</div>
+                            <div className="max-w-4xl">
+                                {!managingOpenTicketsForBranchId ? (
+                                    <>
+                                        <h3 className="text-xl font-bold text-white mb-6 pb-4 border-b border-white/10">Manage Open Tickets by Branch</h3>
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                            {branches.map(branch => (
+                                                <div key={branch.id} className="glass-card p-6 rounded-xl flex justify-between items-center">
+                                                    <div>
+                                                        <h4 className="text-lg font-bold text-white flex items-center gap-2">
+                                                            <Store size={18} className="text-butterscotch" />
+                                                            {branch.name}
+                                                        </h4>
+                                                        <p className="text-sm text-gray-400 mt-1">{branch.address}</p>
+                                                    </div>
+                                                    <button 
+                                                        onClick={() => {
+                                                            setManagingOpenTicketsForBranchId(branch.id);
+                                                            fetchOpenTicketsForBranch(branch.id);
+                                                        }}
+                                                        className="bg-butterscotch hover:bg-butterscotch/90 text-charcoal font-bold px-4 py-2 rounded-lg transition-colors shadow-lg"
+                                                    >
+                                                        Configure
+                                                    </button>
                                                 </div>
+                                            ))}
+                                            {branches.length === 0 && (
+                                                <div className="col-span-full text-center p-8 border border-dashed border-white/20 rounded-xl text-gray-500">
+                                                    No branches configured. Add a branch first.
+                                                </div>
+                                            )}
+                                        </div>
+                                    </>
+                                ) : (
+                                    <div className="max-w-2xl">
+                                        <div className="flex items-center gap-4 mb-6 pb-4 border-b border-white/10">
+                                            <button 
+                                                onClick={() => setManagingOpenTicketsForBranchId(null)}
+                                                className="text-gray-400 hover:text-white transition-colors"
+                                            >
+                                                <ArrowLeft size={20} />
+                                            </button>
+                                            <h3 className="text-xl font-bold text-white flex items-center gap-2">
+                                                Open Tickets Configuration: <span className="text-butterscotch font-bold">{branches.find(b => b.id === managingOpenTicketsForBranchId)?.name}</span>
+                                            </h3>
+                                        </div>
+                                        
+                                        <div className="flex items-center justify-between p-5 glass-card rounded-xl mb-6">
+                                            <div>
+                                                <div className="font-bold text-white mb-1">Use predefined tickets</div>
+                                                <div className="text-sm text-gray-400 max-w-md">Allows cashiers at this branch to quickly assign predefined names to open tickets.</div>
+                                            </div>
+                                            <ToggleSwitch 
+                                                active={openTicketsConfig.usePredefined} 
+                                                onClick={() => {
+                                                    const newConfig = { ...openTicketsConfig, usePredefined: !openTicketsConfig.usePredefined };
+                                                    setOpenTicketsConfig(newConfig);
+                                                    saveSetting('openTicketsConfig', newConfig, managingOpenTicketsForBranchId);
+                                                }} 
+                                            />
+                                        </div>
+
+                                        <div className="glass-card p-6 rounded-xl">
+                                            <h4 className="font-bold text-gray-300 mb-4 text-sm uppercase tracking-wider">Predefined Tickets</h4>
+                                            
+                                            <div className="space-y-2 mb-6">
+                                                {openTicketsConfig.predefinedTickets.map((ticket, index) => (
+                                                    <div key={index} className="flex items-center justify-between p-3 bg-charcoal-dark/50 rounded-lg border border-charcoal-light/30">
+                                                        <div className="flex items-center gap-3">
+                                                            <div className="text-gray-500 cursor-grab">≡</div>
+                                                            <div className="text-white font-medium">{ticket}</div>
+                                                        </div>
+                                                        <button 
+                                                            onClick={() => {
+                                                                const newTickets = openTicketsConfig.predefinedTickets.filter((_, i) => i !== index);
+                                                                setOpenTicketsConfig({ ...openTicketsConfig, predefinedTickets: newTickets });
+                                                            }}
+                                                            className="text-gray-500 hover:text-red-400 transition-colors"
+                                                        >
+                                                            <Trash2 size={16} />
+                                                        </button>
+                                                    </div>
+                                                ))}
+                                                {openTicketsConfig.predefinedTickets.length === 0 && (
+                                                    <div className="text-gray-500 text-sm text-center py-4 italic">No predefined tickets added yet.</div>
+                                                )}
+                                            </div>
+
+                                            <form onSubmit={(e) => {
+                                                e.preventDefault();
+                                                if (!newPredefinedTicket.trim()) return;
+                                                setOpenTicketsConfig({ 
+                                                    ...openTicketsConfig, 
+                                                    predefinedTickets: [...openTicketsConfig.predefinedTickets, newPredefinedTicket.trim()] 
+                                                });
+                                                setNewPredefinedTicket('');
+                                            }} className="flex gap-3 mb-6">
+                                                <input 
+                                                    type="text" 
+                                                    value={newPredefinedTicket}
+                                                    onChange={(e) => setNewPredefinedTicket(e.target.value)}
+                                                    placeholder="Enter ticket name (e.g. VIP 1)"
+                                                    className="flex-1 bg-charcoal border border-charcoal-light rounded-lg px-3 py-2 text-white focus:outline-none focus:border-butterscotch placeholder-gray-600"
+                                                />
+                                                <button type="submit" className="text-butterscotch border border-butterscotch hover:bg-butterscotch/10 px-4 py-2 rounded-lg font-bold text-sm transition-colors uppercase tracking-wider flex items-center gap-2">
+                                                    + Add
+                                                </button>
+                                            </form>
+                                            
+                                            <div className="pt-4 border-t border-charcoal-light/50 flex justify-end gap-3">
                                                 <button 
-                                                    onClick={() => {
-                                                        const newTickets = openTicketsConfig.predefinedTickets.filter((_, i) => i !== index);
-                                                        setOpenTicketsConfig({ ...openTicketsConfig, predefinedTickets: newTickets });
-                                                    }}
-                                                    className="text-gray-500 hover:text-red-400 transition-colors"
+                                                    onClick={() => setManagingOpenTicketsForBranchId(null)}
+                                                    className="px-6 py-2 rounded-lg text-gray-400 hover:text-white hover:bg-charcoal-light/20 font-bold text-sm transition-colors"
                                                 >
-                                                    <Trash2 size={16} />
+                                                    BACK
+                                                </button>
+                                                <button 
+                                                    onClick={async () => {
+                                                        await saveSetting('openTicketsConfig', openTicketsConfig, managingOpenTicketsForBranchId);
+                                                        showToast('Open tickets configuration saved for this branch');
+                                                    }}
+                                                    className="bg-butterscotch hover:bg-butterscotch/90 text-charcoal px-6 py-2 rounded-lg font-bold text-sm transition-colors shadow-sm"
+                                                >
+                                                    SAVE CHANGES
                                                 </button>
                                             </div>
-                                        ))}
-                                        {openTicketsConfig.predefinedTickets.length === 0 && (
-                                            <div className="text-gray-500 text-sm text-center py-4 italic">No predefined tickets added yet.</div>
-                                        )}
+                                        </div>
                                     </div>
-
-                                    <form onSubmit={(e) => {
-                                        e.preventDefault();
-                                        if (!newPredefinedTicket.trim()) return;
-                                        setOpenTicketsConfig({ 
-                                            ...openTicketsConfig, 
-                                            predefinedTickets: [...openTicketsConfig.predefinedTickets, newPredefinedTicket.trim()] 
-                                        });
-                                        setNewPredefinedTicket('');
-                                    }} className="flex gap-3 mb-6">
-                                        <input 
-                                            type="text" 
-                                            value={newPredefinedTicket}
-                                            onChange={(e) => setNewPredefinedTicket(e.target.value)}
-                                            placeholder="Enter ticket name (e.g. VIP 1)"
-                                            className="flex-1 bg-charcoal border border-charcoal-light rounded-lg px-3 py-2 text-white focus:outline-none focus:border-butterscotch placeholder-gray-600"
-                                        />
-                                        <button type="submit" className="text-butterscotch border border-butterscotch hover:bg-butterscotch/10 px-4 py-2 rounded-lg font-bold text-sm transition-colors uppercase tracking-wider flex items-center gap-2">
-                                            + Add
-                                        </button>
-                                    </form>
-                                    
-                                    <div className="pt-4 border-t border-charcoal-light/50 flex justify-end gap-3">
-                                        <button 
-                                            onClick={() => window.location.reload()}
-                                            className="px-6 py-2 rounded-lg text-gray-400 hover:text-white hover:bg-charcoal-light/20 font-bold text-sm transition-colors"
-                                        >
-                                            CANCEL
-                                        </button>
-                                        <button 
-                                            onClick={() => {
-                                                saveSetting('openTicketsConfig', openTicketsConfig);
-                                                showToast('Open tickets configuration saved');
-                                            }}
-                                            className="bg-butterscotch hover:bg-butterscotch/90 text-charcoal px-6 py-2 rounded-lg font-bold text-sm transition-colors shadow-sm"
-                                        >
-                                            SAVE CHANGES
-                                        </button>
-                                    </div>
-                                </div>
+                                )}
                             </div>
                         )}
 
                         {activeTab === 'Dining Options' && (
-                            <div className="max-w-2xl">
-                                <h3 className="text-xl font-bold text-white mb-6 pb-4 border-b border-white/10">Manage Dining Options</h3>
-                                
-                                <form onSubmit={handleAddDiningOption} className="glass-card p-6 rounded-xl mb-8 flex items-end gap-4">
-                                    <div className="flex-1">
-                                        <label className="block text-xs font-semibold text-gray-400 mb-1 uppercase tracking-wider">New Dining Option Name</label>
-                                        <input 
-                                            type="text" 
-                                            value={newDiningOptionName}
-                                            onChange={(e) => setNewDiningOptionName(e.target.value)}
-                                            placeholder="e.g. Drive-Thru, UberEats"
-                                            className="w-full bg-charcoal border border-charcoal-light rounded-lg px-3 py-2 text-white focus:outline-none focus:border-butterscotch placeholder-gray-600"
-                                            required
-                                        />
-                                    </div>
-                                    <button 
-                                        type="submit" 
-                                        className="bg-butterscotch hover:bg-butterscotch/90 text-charcoal font-bold px-6 py-2 rounded-lg transition-colors shadow-sm shrink-0"
-                                    >
-                                        Add Option
-                                    </button>
-                                </form>
-
-                                <div className="space-y-3">
-                                    <h4 className="font-bold text-gray-300 mb-4 text-sm uppercase tracking-wider">Active Dining Options</h4>
-                                    {diningOptionsList.map(option => (
-                                        <div key={option.id} className="flex items-center justify-between p-4 glass-card rounded-lg border-none shadow-none">
-                                            <div className="font-bold text-white text-lg">{option.name}</div>
+                            <div className="max-w-4xl">
+                                {!managingDiningForBranchId ? (
+                                    <>
+                                        <h3 className="text-xl font-bold text-white mb-6 pb-4 border-b border-white/10">Manage Dining Options by Branch</h3>
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                            {branches.map(branch => (
+                                                <div key={branch.id} className="glass-card p-6 rounded-xl flex justify-between items-center">
+                                                    <div>
+                                                        <h4 className="text-lg font-bold text-white flex items-center gap-2">
+                                                            <Store size={18} className="text-butterscotch" />
+                                                            {branch.name}
+                                                        </h4>
+                                                        <p className="text-sm text-gray-400 mt-1">{branch.address}</p>
+                                                    </div>
+                                                    <button 
+                                                        onClick={() => {
+                                                            setManagingDiningForBranchId(branch.id);
+                                                            fetchDiningOptions(branch.id);
+                                                        }}
+                                                        className="bg-butterscotch hover:bg-butterscotch/90 text-charcoal font-bold px-4 py-2 rounded-lg transition-colors shadow-lg"
+                                                    >
+                                                        Edit Options
+                                                    </button>
+                                                </div>
+                                            ))}
+                                            {branches.length === 0 && (
+                                                <div className="col-span-full text-center p-8 border border-dashed border-white/20 rounded-xl text-gray-500">
+                                                    No branches configured. Add a branch first.
+                                                </div>
+                                            )}
+                                        </div>
+                                    </>
+                                ) : (
+                                    <div className="max-w-2xl">
+                                        <div className="flex items-center gap-4 mb-6 pb-4 border-b border-white/10">
                                             <button 
-                                                onClick={() => handleDeleteDiningOption(option.id)}
-                                                className="text-red-400 hover:text-red-300 text-sm font-medium transition-colors"
+                                                onClick={() => setManagingDiningForBranchId(null)}
+                                                className="text-gray-400 hover:text-white transition-colors"
                                             >
-                                                Remove
+                                                <ArrowLeft size={20} />
                                             </button>
+                                            <h3 className="text-xl font-bold text-white flex items-center gap-2">
+                                                Dining Options: <span className="text-butterscotch font-bold">{branches.find(b => b.id === managingDiningForBranchId)?.name}</span>
+                                            </h3>
                                         </div>
-                                    ))}
-                                    {diningOptionsList.length === 0 && (
-                                        <div className="text-center p-8 border border-dashed border-charcoal-light rounded-lg text-gray-500">
-                                            No dining options configured. Add one above.
+                                        
+                                        <form onSubmit={handleAddDiningOption} className="glass-card p-6 rounded-xl mb-8 flex items-end gap-4">
+                                            <div className="flex-1">
+                                                <label className="block text-xs font-semibold text-gray-400 mb-1 uppercase tracking-wider">New Dining Option Name</label>
+                                                <input 
+                                                    type="text" 
+                                                    value={newDiningOptionName}
+                                                    onChange={(e) => setNewDiningOptionName(e.target.value)}
+                                                    placeholder="e.g. Drive-Thru, UberEats"
+                                                    className="w-full bg-charcoal border border-charcoal-light rounded-lg px-3 py-2 text-white focus:outline-none focus:border-butterscotch placeholder-gray-600"
+                                                    required
+                                                />
+                                            </div>
+                                            <button 
+                                                type="submit" 
+                                                className="bg-butterscotch hover:bg-butterscotch/90 text-charcoal font-bold px-6 py-2 rounded-lg transition-colors shadow-sm shrink-0"
+                                            >
+                                                Add Option
+                                            </button>
+                                        </form>
+
+                                        <div className="space-y-3">
+                                            <h4 className="font-bold text-gray-300 mb-4 text-sm uppercase tracking-wider">Active Dining Options</h4>
+                                            {diningOptionsList.map(option => (
+                                                <div key={option.id} className="flex items-center justify-between p-4 glass-card rounded-lg border-none shadow-none">
+                                                    <div className="font-bold text-white text-lg">{option.name}</div>
+                                                    <div className="flex items-center gap-2">
+                                                        {branches.length > 1 && (
+                                                            <button 
+                                                                onClick={() => setCopyModal({ item: option, type: 'dining', targetBranchId: '' })}
+                                                                className="text-butterscotch hover:text-white text-xs font-bold bg-butterscotch/10 px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5"
+                                                            >
+                                                                <Copy size={13} /> Copy to Branch
+                                                            </button>
+                                                        )}
+                                                        <button 
+                                                            onClick={() => handleDeleteDiningOption(option.id)}
+                                                            className="text-red-400 hover:text-red-300 text-sm font-medium transition-colors ml-2"
+                                                        >
+                                                            Remove
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            ))}
+                                            {diningOptionsList.length === 0 && (
+                                                <div className="text-center p-8 border border-dashed border-charcoal-light rounded-lg text-gray-500">
+                                                    No dining options configured for this branch. Add one above.
+                                                </div>
+                                            )}
                                         </div>
-                                    )}
-                                </div>
+                                    </div>
+                                )}
                             </div>
                         )}
 
                         {activeTab === 'Payment Types' && (
-                            <div className="max-w-3xl">
-                                <h3 className="text-xl font-bold text-white mb-6 pb-4 border-b border-white/10">Manage Payment Types</h3>
-                                
-                                <form onSubmit={handleAddPayment} className="glass-card p-6 rounded-xl mb-8">
-                                    <h4 className="font-bold text-white mb-4">Add New Payment Type</h4>
-                                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
-                                        
-                                        <div>
-                                            <label className="block text-xs font-semibold text-gray-400 mb-1 uppercase tracking-wider">Type</label>
-                                            <select 
-                                                value={newPayment.type}
-                                                onChange={(e) => setNewPayment({...newPayment, type: e.target.value})}
-                                                className="w-full bg-charcoal border border-charcoal-light rounded-lg px-3 py-2 text-white focus:outline-none focus:border-butterscotch"
-                                            >
-                                                <option value="card">Card</option>
-                                                <option value="cash">Cash</option>
-                                                <option value="check">Check</option>
-                                                <option value="other">Other</option>
-                                            </select>
+                            <div className="max-w-4xl">
+                                {!managingPaymentsForBranchId ? (
+                                    <>
+                                        <h3 className="text-xl font-bold text-white mb-6 pb-4 border-b border-white/10">Manage Payment Types by Branch</h3>
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                            {branches.map(branch => (
+                                                <div key={branch.id} className="glass-card p-6 rounded-xl flex justify-between items-center">
+                                                    <div>
+                                                        <h4 className="text-lg font-bold text-white flex items-center gap-2">
+                                                            <Store size={18} className="text-butterscotch" />
+                                                            {branch.name}
+                                                        </h4>
+                                                        <p className="text-sm text-gray-400 mt-1">{branch.address}</p>
+                                                    </div>
+                                                    <button 
+                                                        onClick={() => {
+                                                            setManagingPaymentsForBranchId(branch.id);
+                                                            fetchPayments(branch.id);
+                                                        }}
+                                                        className="bg-butterscotch hover:bg-butterscotch/90 text-charcoal font-bold px-4 py-2 rounded-lg transition-colors shadow-lg"
+                                                    >
+                                                        Edit Payment Types
+                                                    </button>
+                                                </div>
+                                            ))}
+                                            {branches.length === 0 && (
+                                                <div className="col-span-full text-center p-8 border border-dashed border-white/20 rounded-xl text-gray-500">
+                                                    No branches configured. Add a branch first.
+                                                </div>
+                                            )}
                                         </div>
-
-                                        <div>
-                                            <label className="block text-xs font-semibold text-gray-400 mb-1 uppercase tracking-wider">Name</label>
-                                            <input 
-                                                type="text" 
-                                                value={newPayment.name}
-                                                onChange={(e) => setNewPayment({...newPayment, name: e.target.value})}
-                                                placeholder="e.g. Visa/Mastercard"
-                                                className="w-full bg-charcoal border border-charcoal-light rounded-lg px-3 py-2 text-white focus:outline-none focus:border-butterscotch placeholder-gray-600"
-                                                required
-                                            />
-                                        </div>
-
-                                        <div>
-                                            <label className="block text-xs font-semibold text-gray-400 mb-1 uppercase tracking-wider">Branches</label>
-                                            <select 
-                                                value={newPayment.branch}
-                                                onChange={(e) => setNewPayment({...newPayment, branch: e.target.value})}
-                                                className="w-full bg-charcoal border border-charcoal-light rounded-lg px-3 py-2 text-white focus:outline-none focus:border-butterscotch"
-                                            >
-                                                <option value="">All Branches</option>
-                                                {branches.map(b => (
-                                                    <option key={b.id} value={b.id}>{b.name}</option>
-                                                ))}
-                                            </select>
-                                        </div>
-                                    </div>
-                                    <div className="flex justify-end">
-                                        <button 
-                                            type="submit" 
-                                            className="bg-butterscotch hover:bg-butterscotch/90 text-charcoal font-bold px-6 py-2 rounded-lg transition-colors shadow-sm"
-                                        >
-                                            Save Payment Type
-                                        </button>
-                                    </div>
-                                </form>
-
-                                <div className="space-y-3">
-                                    <h4 className="font-bold text-gray-300 mb-4 text-sm uppercase tracking-wider">Active Payment Types</h4>
-                                    {paymentTypes.map(payment => (
-                                        <div key={payment.id} className="flex items-center justify-between p-4 glass-card rounded-lg border-none shadow-none">
-                                            <div>
-                                                <div className="font-bold text-white text-lg">{payment.name}</div>
-                                                <div className="text-sm text-gray-400 capitalize">{payment.type} • {payment.branch}</div>
-                                            </div>
+                                    </>
+                                ) : (
+                                    <div className="max-w-3xl">
+                                        <div className="flex items-center gap-4 mb-6 pb-4 border-b border-white/10">
                                             <button 
-                                                onClick={() => handleDeletePayment(payment.id)}
-                                                className="text-red-400 hover:text-red-300 text-sm font-medium transition-colors"
+                                                onClick={() => setManagingPaymentsForBranchId(null)}
+                                                className="text-gray-400 hover:text-white transition-colors"
                                             >
-                                                Remove
+                                                <ArrowLeft size={20} />
                                             </button>
+                                            <h3 className="text-xl font-bold text-white flex items-center gap-2">
+                                                Payment Types: <span className="text-butterscotch font-bold">{branches.find(b => b.id === managingPaymentsForBranchId)?.name}</span>
+                                            </h3>
                                         </div>
-                                    ))}
-                                    {paymentTypes.length === 0 && (
-                                        <div className="text-center p-8 border border-dashed border-charcoal-light rounded-lg text-gray-500">
-                                            No payment types configured. Add one above.
+                                        
+                                        <form onSubmit={handleAddPayment} className="glass-card p-6 rounded-xl mb-8">
+                                            <h4 className="font-bold text-white mb-4">Add New Payment Type</h4>
+                                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+                                                <div>
+                                                    <label className="block text-xs font-semibold text-gray-400 mb-1 uppercase tracking-wider">Type</label>
+                                                    <select 
+                                                        value={newPayment.type}
+                                                        onChange={(e) => setNewPayment({...newPayment, type: e.target.value})}
+                                                        className="w-full bg-charcoal border border-charcoal-light rounded-lg px-3 py-2 text-white focus:outline-none focus:border-butterscotch"
+                                                    >
+                                                        <option value="card">Card</option>
+                                                        <option value="cash">Cash</option>
+                                                        <option value="check">Check</option>
+                                                        <option value="other">Other / Online</option>
+                                                    </select>
+                                                </div>
+
+                                                <div>
+                                                    <label className="block text-xs font-semibold text-gray-400 mb-1 uppercase tracking-wider">Name</label>
+                                                    <input 
+                                                        type="text" 
+                                                        value={newPayment.name}
+                                                        onChange={(e) => setNewPayment({...newPayment, name: e.target.value})}
+                                                        placeholder="e.g. GCash, Maya, Visa"
+                                                        className="w-full bg-charcoal border border-charcoal-light rounded-lg px-3 py-2 text-white focus:outline-none focus:border-butterscotch placeholder-gray-600"
+                                                        required
+                                                    />
+                                                </div>
+                                            </div>
+                                            <div className="flex justify-end">
+                                                <button 
+                                                    type="submit" 
+                                                    className="bg-butterscotch hover:bg-butterscotch/90 text-charcoal font-bold px-6 py-2 rounded-lg transition-colors shadow-sm"
+                                                >
+                                                    Save Payment Type
+                                                </button>
+                                            </div>
+                                        </form>
+
+                                        <div className="space-y-3">
+                                            <h4 className="font-bold text-gray-300 mb-4 text-sm uppercase tracking-wider">Active Payment Types</h4>
+                                            {paymentTypes.map(payment => (
+                                                <div key={payment.id} className="flex items-center justify-between p-4 glass-card rounded-lg border-none shadow-none">
+                                                    <div>
+                                                        <div className="font-bold text-white text-lg">{payment.name}</div>
+                                                        <div className="text-sm text-gray-400 capitalize">{payment.type}</div>
+                                                    </div>
+                                                    <div className="flex items-center gap-2">
+                                                        {branches.length > 1 && (
+                                                            <button 
+                                                                onClick={() => setCopyModal({ item: payment, type: 'payment', targetBranchId: '' })}
+                                                                className="text-butterscotch hover:text-white text-xs font-bold bg-butterscotch/10 px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5"
+                                                            >
+                                                                <Copy size={13} /> Copy to Branch
+                                                            </button>
+                                                        )}
+                                                        <button 
+                                                            onClick={() => handleDeletePayment(payment.id)}
+                                                            className="text-red-400 hover:text-red-300 text-sm font-medium transition-colors ml-2"
+                                                        >
+                                                            Remove
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            ))}
+                                            {paymentTypes.length === 0 && (
+                                                <div className="text-center p-8 border border-dashed border-charcoal-light rounded-lg text-gray-500">
+                                                    No payment types configured for this branch. Add one above.
+                                                </div>
+                                            )}
                                         </div>
-                                    )}
-                                </div>
+                                    </div>
+                                )}
                             </div>
                         )}
 
@@ -1211,7 +1455,7 @@ export default function AdminSettings() {
                                             <div>
                                                 <div className="font-bold text-white text-lg">{tax.name} <span className="text-butterscotch ml-2">{tax.rate}{tax.rateType}</span></div>
                                                 <div className="text-sm text-gray-400 capitalize">
-                                                    {tax.calculationType} to price 
+                                                    {tax.calculationType === 'included' ? 'Included in price' : 'Added to price'} 
                                                     {tax.dependsOnDining ? ' • Conditional application' : ''}
                                                 </div>
                                             </div>
@@ -1308,7 +1552,18 @@ export default function AdminSettings() {
                                         </div>
 
                                         <div>
-                                            <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">Header Message</label>
+                                            <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">Restaurant / Store Name</label>
+                                            <input 
+                                                type="text" 
+                                                value={receiptSettings.storeName || ''}
+                                                onChange={(e) => setReceiptSettings({...receiptSettings, storeName: e.target.value})}
+                                                placeholder="e.g. Silingan Gastro"
+                                                className="w-full bg-black/30 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch text-sm font-bold"
+                                            />
+                                        </div>
+
+                                        <div>
+                                            <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">Header Message / Address</label>
                                             <textarea 
                                                 value={receiptSettings.header}
                                                 onChange={(e) => setReceiptSettings({...receiptSettings, header: e.target.value})}
@@ -1451,7 +1706,7 @@ export default function AdminSettings() {
                                         </div>
                                     </div>
 
-                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
+                                    <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-6">
                                         <div>
                                             <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">Postal Code *</label>
                                             <input 
@@ -1460,6 +1715,24 @@ export default function AdminSettings() {
                                                 onChange={(e) => setNewBranch({...newBranch, postalCode: e.target.value})}
                                                 placeholder="e.g. 1209"
                                                 className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch placeholder-gray-600 transition-colors"
+                                                required
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-xs font-semibold text-butterscotch mb-2 uppercase tracking-wider flex items-center justify-between">
+                                                <span>Live Dashboard PIN *</span>
+                                                <span className="text-[10px] text-gray-400 font-normal">4-digit PIN</span>
+                                            </label>
+                                            <input 
+                                                type="text" 
+                                                maxLength="4"
+                                                value={newBranch.dashboard_pin || ''}
+                                                onChange={(e) => {
+                                                    const val = e.target.value.replace(/\D/g, '').slice(0, 4);
+                                                    setNewBranch({...newBranch, dashboard_pin: val});
+                                                }}
+                                                placeholder="1234"
+                                                className="w-full bg-black/30 border border-butterscotch/40 rounded-lg px-4 py-3 text-butterscotch font-bold tracking-widest text-center focus:outline-none focus:border-butterscotch transition-colors"
                                                 required
                                             />
                                         </div>
@@ -1511,15 +1784,7 @@ export default function AdminSettings() {
                                             </div>
                                             <div className="flex items-center gap-2">
                                                 <a 
-                                                    href={`${window.location.protocol}//${window.location.hostname}:5173/${branch.id}/login`}
-                                                    target="_blank"
-                                                    rel="noopener noreferrer"
-                                                    className="text-blue-400 hover:text-blue-300 text-sm font-bold bg-blue-500/10 px-4 py-2 rounded-lg transition-colors flex items-center gap-2"
-                                                >
-                                                    <Monitor size={16} /> POS Link
-                                                </a>
-                                                <a 
-                                                    href={`${window.location.protocol}//${window.location.hostname}:5173/${branch.id}/live-tables`}
+                                                    href={getPosUrl(`/${branch.id}/live-tables`)}
                                                     target="_blank"
                                                     rel="noopener noreferrer"
                                                     className="text-butterscotch hover:text-[#e5aa00] text-sm font-bold bg-butterscotch/10 px-4 py-2 rounded-lg transition-colors flex items-center gap-2"
@@ -1700,39 +1965,55 @@ export default function AdminSettings() {
                             <div className="max-w-4xl">
                                 <h3 className="text-xl font-bold text-white mb-6 pb-4 border-b border-white/10">Manage POS Devices</h3>
                                 
-                                <form onSubmit={handleAddPosDevice} className="glass-card p-6 rounded-xl mb-8 flex gap-4 items-end">
-                                    <div className="flex-1">
-                                        <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">Device Name *</label>
-                                        <input 
-                                            type="text" 
-                                            value={newPosDevice.name}
-                                            onChange={(e) => setNewPosDevice({...newPosDevice, name: e.target.value})}
-                                            placeholder="e.g. Front Register 1"
-                                            className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch placeholder-gray-600"
-                                            required
-                                        />
-                                    </div>
-                                    <div className="flex-1">
-                                        <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">Branch Assignment *</label>
-                                        <select 
-                                            value={newPosDevice.branchId}
-                                            onChange={(e) => setNewPosDevice({...newPosDevice, branchId: e.target.value})}
-                                            className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch"
-                                            required
-                                        >
-                                            <option value="" className="text-gray-900">Select Branch</option>
-                                            {branches.map(b => (
-                                                <option key={b.id} value={b.id} className="text-gray-900">{b.name}</option>
-                                            ))}
-                                        </select>
-                                    </div>
-                                    <button 
-                                        type="submit" 
-                                        className="bg-butterscotch hover:bg-butterscotch/90 text-charcoal font-bold px-6 py-3 rounded-lg transition-colors shadow-lg shrink-0 h-[46px]"
-                                    >
-                                        Add Device
-                                    </button>
-                                </form>
+                                {(() => {
+                                    const isDuplicateDeviceName = !!newPosDevice.name.trim() && posDevices.some(
+                                        d => d.name.trim().toLowerCase() === newPosDevice.name.trim().toLowerCase()
+                                    );
+
+                                    return (
+                                        <form onSubmit={handleAddPosDevice} className="glass-card p-6 rounded-xl mb-8 flex flex-col gap-4">
+                                            <div className="flex gap-4 items-end">
+                                                <div className="flex-1">
+                                                    <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">Device Name *</label>
+                                                    <input 
+                                                        type="text" 
+                                                        value={newPosDevice.name}
+                                                        onChange={(e) => setNewPosDevice({...newPosDevice, name: e.target.value})}
+                                                        placeholder="e.g. Front Register 1"
+                                                        className={`w-full bg-black/20 border ${isDuplicateDeviceName ? 'border-red-500 focus:border-red-500' : 'border-white/10 focus:border-butterscotch'} rounded-lg px-4 py-3 text-white focus:outline-none placeholder-gray-600 transition-colors`}
+                                                        required
+                                                    />
+                                                </div>
+                                                <div className="flex-1">
+                                                    <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">Branch Assignment *</label>
+                                                    <select 
+                                                        value={newPosDevice.branchId}
+                                                        onChange={(e) => setNewPosDevice({...newPosDevice, branchId: e.target.value})}
+                                                        className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch"
+                                                        required
+                                                    >
+                                                        <option value="" className="text-gray-900">Select Branch</option>
+                                                        {branches.map(b => (
+                                                            <option key={b.id} value={b.id} className="text-gray-900">{b.name}</option>
+                                                        ))}
+                                                    </select>
+                                                </div>
+                                                <button 
+                                                    type="submit" 
+                                                    disabled={isDuplicateDeviceName || !newPosDevice.name.trim() || !newPosDevice.branchId}
+                                                    className="bg-butterscotch hover:bg-butterscotch/90 disabled:opacity-50 disabled:cursor-not-allowed text-charcoal font-bold px-6 py-3 rounded-lg transition-colors shadow-lg shrink-0 h-[46px]"
+                                                >
+                                                    Add Device
+                                                </button>
+                                            </div>
+                                            {isDuplicateDeviceName && (
+                                                <p className="text-xs text-red-400 font-semibold flex items-center gap-1.5 animate-fade-in">
+                                                    <AlertTriangle size={14} /> A POS device with the name "{newPosDevice.name.trim()}" already exists. Device names must be unique.
+                                                </p>
+                                            )}
+                                        </form>
+                                    );
+                                })()}
 
                                 <div className="space-y-4">
                                     <h4 className="font-bold text-gray-300 text-sm uppercase tracking-wider">Active POS Devices</h4>
@@ -1750,13 +2031,23 @@ export default function AdminSettings() {
                                                     </div>
                                                 </div>
                                             </div>
-                                            <button 
-                                                onClick={() => handleDeletePosDevice(device.id)}
-                                                className="text-red-400 hover:text-red-300 p-2 bg-red-500/10 rounded-lg transition-colors"
-                                                title="Remove device"
-                                            >
-                                                <Trash2 size={18} />
-                                            </button>
+                                            <div className="flex items-center gap-2 shrink-0">
+                                                <a 
+                                                    href={getPosUrl(`/${device.branch_id}/login?device_id=${device.id}`)}
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    className="text-blue-400 hover:text-blue-300 text-sm font-bold bg-blue-500/10 px-3 py-2 rounded-lg transition-colors flex items-center gap-1.5"
+                                                >
+                                                    <Monitor size={14} /> POS Link
+                                                </a>
+                                                <button 
+                                                    onClick={() => handleDeletePosDevice(device.id)}
+                                                    className="text-red-400 hover:text-red-300 p-2 bg-red-500/10 rounded-lg transition-colors"
+                                                    title="Remove device"
+                                                >
+                                                    <Trash2 size={18} />
+                                                </button>
+                                            </div>
                                         </div>
                                     ))}
                                     {posDevices.length === 0 && (
@@ -1768,210 +2059,7 @@ export default function AdminSettings() {
                             </div>
                         )}
 
-                        {activeTab === 'Printers' && (
-                            <div className="max-w-4xl">
-                                <div className="flex items-center justify-between mb-6 pb-4 border-b border-white/10">
-                                    <div>
-                                        <h3 className="text-xl font-bold text-white flex items-center gap-3">
-                                            <Printer className="text-butterscotch" size={24} />
-                                            IP Network Thermal Printers
-                                        </h3>
-                                        <p className="text-xs text-gray-400 mt-1">
-                                            Configure dedicated IP addresses for your <strong>Kitchen Printer</strong> and <strong>Counter Printer</strong>. Settings persist locally and stay connected automatically.
-                                        </p>
-                                    </div>
-                                    <button 
-                                        onClick={fetchPrinters}
-                                        className="p-2.5 bg-white/5 hover:bg-white/10 text-gray-300 rounded-lg transition-colors flex items-center gap-2 text-xs font-semibold"
-                                        title="Refresh Status"
-                                    >
-                                        <RefreshCw size={14} /> Refresh
-                                    </button>
-                                </div>
-
-                                {/* Add New Printer Form */}
-                                <form onSubmit={handleAddPrinter} className="glass-card p-6 rounded-xl mb-8 space-y-4">
-                                    <h4 className="font-bold text-white text-sm uppercase tracking-wider mb-2">Add / Configure IP Printer</h4>
-                                    
-                                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                                        <div>
-                                            <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">Printer Name *</label>
-                                            <input 
-                                                type="text" 
-                                                value={newPrinter.name}
-                                                onChange={(e) => setNewPrinter({...newPrinter, name: e.target.value})}
-                                                placeholder="e.g. Kitchen Line 1 or Front Counter"
-                                                className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch placeholder-gray-600 text-sm"
-                                                required
-                                            />
-                                        </div>
-
-                                        <div>
-                                            <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">Printer Role / Type *</label>
-                                            <select 
-                                                value={newPrinter.type}
-                                                onChange={(e) => setNewPrinter({...newPrinter, type: e.target.value})}
-                                                className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch text-sm"
-                                            >
-                                                <option value="counter" className="text-gray-900">Counter Printer (Receipts & Invoices)</option>
-                                                <option value="kitchen" className="text-gray-900">Kitchen Printer (Order Tickets & KOT)</option>
-                                            </select>
-                                        </div>
-
-                                        <div>
-                                            <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">Paper Width</label>
-                                            <select 
-                                                value={newPrinter.paper_width}
-                                                onChange={(e) => setNewPrinter({...newPrinter, paper_width: e.target.value})}
-                                                className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch text-sm"
-                                            >
-                                                <option value="58mm" className="text-gray-900">58mm (Compact thermal - Recommended)</option>
-                                                <option value="80mm" className="text-gray-900">80mm (Standard wide thermal)</option>
-                                            </select>
-                                        </div>
-                                    </div>
-
-                                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                                        <div>
-                                            <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">Printer Static IP Address *</label>
-                                            <input 
-                                                type="text" 
-                                                value={newPrinter.ip_address}
-                                                onChange={(e) => setNewPrinter({...newPrinter, ip_address: e.target.value})}
-                                                placeholder="e.g. 192.168.1.200"
-                                                className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch placeholder-gray-600 font-mono text-sm"
-                                                required
-                                            />
-                                        </div>
-
-                                        <div>
-                                            <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">Port (Standard RAW: 9100)</label>
-                                            <input 
-                                                type="number" 
-                                                value={newPrinter.port}
-                                                onChange={(e) => setNewPrinter({...newPrinter, port: parseInt(e.target.value, 10) || 9100})}
-                                                placeholder="9100"
-                                                className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch font-mono text-sm"
-                                            />
-                                        </div>
-
-                                        <div>
-                                            <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">Branch Assignment</label>
-                                            <select 
-                                                value={newPrinter.branch_id}
-                                                onChange={(e) => setNewPrinter({...newPrinter, branch_id: e.target.value})}
-                                                className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch text-sm"
-                                            >
-                                                <option value="" className="text-gray-900">All Branches (Global)</option>
-                                                {branches.map(b => (
-                                                    <option key={b.id} value={b.id} className="text-gray-900">{b.name}</option>
-                                                ))}
-                                            </select>
-                                        </div>
-                                    </div>
-
-                                    <div className="flex justify-between items-center pt-2">
-                                        <label className="flex items-center gap-3 cursor-pointer text-sm text-gray-300">
-                                            <input 
-                                                type="checkbox"
-                                                checked={newPrinter.auto_print}
-                                                onChange={(e) => setNewPrinter({...newPrinter, auto_print: e.target.checked})}
-                                                className="accent-butterscotch w-4 h-4 rounded cursor-pointer"
-                                            />
-                                            <span>Automatically print on new order completion</span>
-                                        </label>
-
-                                        <button 
-                                            type="submit" 
-                                            className="bg-butterscotch hover:bg-butterscotch/90 text-charcoal font-bold px-8 py-3 rounded-xl transition-colors shadow-lg shadow-butterscotch/20 text-sm"
-                                        >
-                                            Save Printer
-                                        </button>
-                                    </div>
-                                </form>
-
-                                {/* Active Printers List */}
-                                <div className="space-y-4">
-                                    <h4 className="font-bold text-gray-300 text-sm uppercase tracking-wider">Connected Printers</h4>
-                                    {printersList.map(printer => {
-                                        const result = testResults[printer.id];
-                                        const isTesting = testingPrinterId === printer.id;
-                                        return (
-                                            <div key={printer.id} className="p-5 glass-card rounded-xl border border-white/5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-                                                <div className="flex items-start gap-4">
-                                                    <div className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 ${printer.type === 'kitchen' ? 'bg-orange-500/10 text-orange-400 border border-orange-500/20' : 'bg-butterscotch/10 text-butterscotch border border-butterscotch/20'}`}>
-                                                        <Printer size={24} />
-                                                    </div>
-                                                    <div>
-                                                        <div className="flex items-center gap-3">
-                                                            <h5 className="font-bold text-white text-lg">{printer.name}</h5>
-                                                            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider ${printer.type === 'kitchen' ? 'bg-orange-500/20 text-orange-400 border border-orange-500/30' : 'bg-butterscotch/20 text-butterscotch border border-butterscotch/30'}`}>
-                                                                {printer.type === 'kitchen' ? 'Kitchen (KOT)' : 'Counter (Receipt)'}
-                                                            </span>
-                                                            <span className="text-xs text-gray-500 bg-white/5 px-2 py-0.5 rounded border border-white/5">
-                                                                {printer.paper_width}
-                                                            </span>
-                                                        </div>
-                                                        <div className="flex items-center gap-4 text-xs text-gray-400 mt-2 font-mono">
-                                                            <span className="flex items-center gap-1.5 text-gray-300">
-                                                                <Wifi size={13} className="text-butterscotch" />
-                                                                {printer.ip_address}:{printer.port}
-                                                            </span>
-                                                            <span>•</span>
-                                                            <span>{branches.find(b => b.id === printer.branch_id)?.name || 'All Branches'}</span>
-                                                            <span>•</span>
-                                                            <span className={printer.auto_print ? "text-emerald-400" : "text-gray-500"}>
-                                                                {printer.auto_print ? 'Auto-print Enabled' : 'Manual print only'}
-                                                            </span>
-                                                        </div>
-                                                        {result && (
-                                                            <div className={`mt-2 text-xs flex items-center gap-1.5 ${result.success ? 'text-emerald-400' : 'text-red-400'}`}>
-                                                                {result.success ? <CheckCircle size={13} /> : <AlertTriangle size={13} />}
-                                                                <span>{result.message}</span>
-                                                            </div>
-                                                        )}
-                                                    </div>
-                                                </div>
-
-                                                <div className="flex items-center gap-2 shrink-0">
-                                                    <button 
-                                                        disabled={isTesting}
-                                                        onClick={() => handleTestPrinterConnection(printer)}
-                                                        className="px-3 py-2 bg-white/5 hover:bg-white/10 text-gray-300 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors disabled:opacity-50"
-                                                    >
-                                                        {isTesting ? <Loader2 size={13} className="animate-spin" /> : <Wifi size={13} />}
-                                                        Ping IP
-                                                    </button>
-                                                    <button 
-                                                        disabled={isTesting}
-                                                        onClick={() => handleTestPrint(printer)}
-                                                        className="px-3.5 py-2 bg-butterscotch/10 hover:bg-butterscotch/20 text-butterscotch rounded-lg text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 transition-colors disabled:opacity-50"
-                                                    >
-                                                        {isTesting ? <Loader2 size={13} className="animate-spin" /> : <Printer size={13} />}
-                                                        Test Print
-                                                    </button>
-                                                    <button 
-                                                        onClick={() => handleDeletePrinter(printer.id)}
-                                                        className="p-2 text-red-400 hover:text-red-300 bg-red-500/10 rounded-lg transition-colors"
-                                                        title="Delete printer"
-                                                    >
-                                                        <Trash2 size={16} />
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        );
-                                    })}
-
-                                    {printersList.length === 0 && (
-                                        <div className="text-center p-8 border border-dashed border-white/20 rounded-xl text-gray-500">
-                                            No thermal IP printers configured yet. Add your Counter and Kitchen printers above.
-                                        </div>
-                                    )}
-                                </div>
-                            </div>
-                        )}
-
-                        {activeTab !== 'Features' && activeTab !== 'Dining Options' && activeTab !== 'Payment Types' && activeTab !== 'Taxes' && activeTab !== 'Receipt' && activeTab !== 'Printers' && activeTab !== 'Branches' && activeTab !== 'Tables' && activeTab !== 'POS Devices' && (
+                        {activeTab !== 'Features' && activeTab !== 'Dining Options' && activeTab !== 'Payment Types' && activeTab !== 'Taxes' && activeTab !== 'Receipt' && activeTab !== 'Branches' && activeTab !== 'Tables' && activeTab !== 'POS Devices' && (
                             <div className="h-full flex flex-col items-center justify-center text-center text-gray-500">
                                 <div className="w-16 h-16 rounded-full bg-charcoal-dark/50 flex items-center justify-center mb-4 border border-charcoal-light">
                                     <Settings size={24} className="text-gray-400" />
@@ -1983,6 +2071,51 @@ export default function AdminSettings() {
 
                     </div>
                 </div>
+
+                {/* Copy to Branch Modal */}
+                {copyModal && (
+                    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center animate-fade-in">
+                        <div className="bg-charcoal border border-white/10 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-fade-in-up">
+                            <div className="flex items-center gap-4 mb-4 text-butterscotch">
+                                <div className="p-3 bg-butterscotch/20 rounded-full">
+                                    <Copy size={24} />
+                                </div>
+                                <div>
+                                    <h3 className="text-xl font-bold text-white">Copy to Another Branch</h3>
+                                    <p className="text-xs text-gray-400">Copy "{copyModal.item?.name}" to another branch</p>
+                                </div>
+                            </div>
+                            
+                            <div className="mb-6">
+                                <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">Target Branch *</label>
+                                <select 
+                                    value={copyModal.targetBranchId}
+                                    onChange={e => setCopyModal({ ...copyModal, targetBranchId: e.target.value })}
+                                    className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch transition-colors appearance-none"
+                                >
+                                    <option value="" className="text-gray-900">Select Branch</option>
+                                    {branches
+                                        .filter(b => b.id !== (copyModal.type === 'dining' ? managingDiningForBranchId : managingPaymentsForBranchId))
+                                        .map(b => (
+                                            <option key={b.id} value={b.id} className="text-gray-900">{b.name}</option>
+                                        ))
+                                    }
+                                </select>
+                            </div>
+
+                            <div className="flex justify-end gap-3">
+                                <button onClick={() => setCopyModal(null)} className="px-5 py-2.5 rounded-xl text-white font-medium hover:bg-white/10 transition-colors">Cancel</button>
+                                <button 
+                                    onClick={confirmCopy}
+                                    disabled={!copyModal.targetBranchId}
+                                    className="px-5 py-2.5 rounded-xl bg-butterscotch text-charcoal font-bold hover:bg-butterscotch/90 transition-colors shadow-[0_0_15px_rgba(251,189,5,0.3)] disabled:opacity-50"
+                                >
+                                    Copy
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                )}
 
                 {/* Delete Modal */}
                 {deleteModal && (

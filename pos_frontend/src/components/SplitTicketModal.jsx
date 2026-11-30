@@ -194,48 +194,58 @@ export default function SplitTicketModal({
                     showToast('Failed to split ticket');
                 }
             } else {
-                // Split an unsaved ticket (the cart)
-                const validTickets = tickets.filter(t => t.items.length > 0);
-                if (validTickets.length === 0) {
+                // Save the cart once, then use the backend's atomic split transaction.
+                // If the split fails, the complete original ticket remains available to retry.
+                const allItems = originalTicket.items || [];
+                if (allItems.length === 0) {
                     showToast('Cannot save empty tickets');
                     setIsSaving(false);
                     return;
                 }
-                
-                let allSuccess = true;
-                for (let t of validTickets) {
-                    const total_amount = t.items.reduce((sum, item) => sum + (parseFloat(item.price_at_time || item.price || 0)), 0);
-                    const orderData = {
+                const originalColumn = tickets.find(ticket => ticket.is_original) || tickets[0];
+                const createResponse = await fetch('/api/orders/create', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
                         user_id: cashier?.id,
-                        ticket_name: t.ticket_name,
-                        dining_option_id: originalTicket.dining_option_id || 1,
-                        total_amount: total_amount,
+                        ticket_name: originalColumn?.ticket_name || 'Current Order',
+                        table_id: originalTicket.table_id || null,
+                        customer_id: originalTicket.customer_id || null,
+                        dining_option_id: originalTicket.dining_option_id || null,
+                        total_amount: originalTicket.total_amount,
                         status: 'open',
-                        items: t.items.map(i => ({
-                            id: i.product_id || i.id, // backend expects id in /create
-                            quantity: 1,
-                            price: parseFloat(i.price_at_time || i.price || 0)
-                        }))
-                    };
-                    
-                    const res = await fetch('/api/orders/create', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(orderData)
-                    });
-                    
-                    if (!res.ok) {
-                        allSuccess = false;
-                    }
+                        discount_id: originalTicket.discount_id || null,
+                        discount_name: originalTicket.discount_name || null,
+                        discount_amount: originalTicket.discount_amount || 0,
+                        branch_id: originalTicket.branch_id || cashier?.activeBranch?.id || null,
+                        pax: originalTicket.pax || 1,
+                        pos_device_id: originalTicket.pos_device_id || localStorage.getItem('pos_device_id') || null,
+                        items: allItems
+                    })
+                });
+                const created = await createResponse.json();
+                if (!createResponse.ok || !created.orderId) {
+                    showToast(created.error || 'Failed to save the original ticket');
+                    return;
                 }
-                
-                if (allSuccess) {
+
+                const splitResponse = await fetch(`/api/orders/${created.orderId}/split`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ tickets })
+                });
+
+                if (splitResponse.ok) {
                     showToast('Tickets created successfully');
                     if(clearCart) clearCart();
                     onSaveSuccess();
                     onClose();
                 } else {
-                    showToast('Some tickets failed to save');
+                    const splitError = await splitResponse.json().catch(() => ({}));
+                    showToast(splitError.error || 'Original ticket saved, but split failed; retry from Open Tickets');
+                    if (clearCart) clearCart();
+                    onSaveSuccess();
+                    onClose();
                 }
             }
         } catch (e) {

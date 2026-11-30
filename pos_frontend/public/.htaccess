@@ -1,0 +1,18 @@
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteBase /
+
+  # --- API Bridge: proxy /api/* to Node.js backend via PHP bridge ---
+  RewriteCond %{REQUEST_URI} ^/api(/|$)
+  RewriteRule ^api(.*)$ api_bridge.php [QSA,L]
+
+  # --- Uploads: proxy /uploads/* to Node.js backend ---
+  RewriteCond %{REQUEST_URI} ^/uploads(/|$)
+  RewriteRule ^uploads(.*)$ api_bridge.php [QSA,L]
+
+  # --- SPA fallback: serve index.html for client-side routes ---
+  RewriteRule ^index\.html$ - [L]
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteCond %{REQUEST_FILENAME} !-d
+  RewriteRule . /index.html [L]
+</IfModule>

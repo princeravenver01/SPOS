@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { 
     Calendar, 
     ChevronLeft, 
@@ -8,7 +9,11 @@ import {
     User,
     FileText,
     Receipt,
-    Columns
+    Columns,
+    FileSpreadsheet,
+    Printer,
+    X,
+    Eye
 } from 'lucide-react';
 import { 
     LineChart, 
@@ -21,6 +26,10 @@ import {
     ReferenceDot
 } from 'recharts';
 import AdminLayout from '../AdminLayout';
+import { exportToCSV, printReportPDF } from '../../utils/exportUtils';
+import ColumnVisibilityDropdown from './ColumnVisibilityDropdown';
+import ReportBranchFilter from './ReportBranchFilter';
+import { appendReportParams, toManilaDateInput } from '../../utils/reportFilters';
 
 export default function AdminSalesSummary() {
     const [salesData, setSalesData] = useState({
@@ -42,11 +51,193 @@ export default function AdminSalesSummary() {
     const thirtyDaysAgo = new Date();
     thirtyDaysAgo.setDate(today.getDate() - 30);
     
-    const [startDate, setStartDate] = useState(thirtyDaysAgo.toISOString().split('T')[0]);
-    const [endDate, setEndDate] = useState(today.toISOString().split('T')[0]);
+    const [startDate, setStartDate] = useState(toManilaDateInput(thirtyDaysAgo));
+    const [endDate, setEndDate] = useState(toManilaDateInput(today));
     const [employeeId, setEmployeeId] = useState('all');
+    const [branchId, setBranchId] = useState('all');
     
     const [employees, setEmployees] = useState([]);
+
+    // Column visibility definitions
+    const defaultColumns = [
+        { key: 'date', label: 'Date', visible: true, disabled: true },
+        { key: 'gross_sales', label: 'Gross sales', visible: true },
+        { key: 'refunds', label: 'Refunds', visible: true },
+        { key: 'discounts', label: 'Discounts', visible: true },
+        { key: 'net_sales', label: 'Net sales', visible: true },
+        { key: 'cogs', label: 'Cost of goods', visible: true },
+        { key: 'gross_profit', label: 'Gross profit', visible: true }
+    ];
+    const [columns, setColumns] = useState(() => {
+        try {
+            const saved = localStorage.getItem('spos_cols_sales_summary');
+            return saved ? JSON.parse(saved) : defaultColumns;
+        } catch {
+            return defaultColumns;
+        }
+    });
+
+    const handleColumnsChange = (updated) => {
+        setColumns(updated);
+        try {
+            localStorage.setItem('spos_cols_sales_summary', JSON.stringify(updated));
+        } catch {}
+    };
+
+    const isColVisible = (key) => {
+        const col = columns.find(c => c.key === key);
+        return col ? col.visible : true;
+    };
+
+    // Daily Full Detail Modal State
+    const [selectedDay, setSelectedDay] = useState(null); // The row data
+    const [dayDetailData, setDayDetailData] = useState(null); // Full breakdown from API
+    const [loadingDayDetail, setLoadingDayDetail] = useState(false);
+
+    const handleRowClick = async (row) => {
+        const rawDate = row.date;
+        if (!rawDate) return;
+        setSelectedDay(row);
+        setLoadingDayDetail(true);
+        setDayDetailData(null);
+        try {
+            const res = await fetch(appendReportParams('/api/reports/sales-summary/daily-detail', { date: rawDate, employeeId, branchId }));
+            if (res.ok) {
+                const data = await res.json();
+                if (data.success) {
+                    setDayDetailData(data);
+                }
+            }
+        } catch (err) {
+            console.error('Failed to fetch day detail', err);
+        } finally {
+            setLoadingDayDetail(false);
+        }
+    };
+
+    const handleExportDayExcel = () => {
+        if (!selectedDay) return;
+        const targetDate = selectedDay.date;
+        const rows = (dayDetailData?.orders && dayDetailData.orders.length > 0)
+            ? dayDetailData.orders.map(o => ({
+                order_number: o.order_number || `#${o.id}`,
+                time: new Date(o.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                ticket_name: o.ticket_name || '-',
+                cashier_name: o.cashier_name || 'Staff',
+                branch_name: o.branch_name || '-',
+                payment_method: o.payment_method || '-',
+                gross_amount: Number(o.gross_amount || 0).toFixed(2),
+                discount_amount: Number(o.discount_amount || 0).toFixed(2),
+                refund_amount: Number(o.refund_amount || 0).toFixed(2),
+                net_amount: Number(o.net_amount || 0).toFixed(2)
+            }))
+            : [{
+                order_number: 'Daily Summary Total',
+                time: '-',
+                ticket_name: '-',
+                cashier_name: '-',
+                branch_name: '-',
+                payment_method: '-',
+                gross_amount: Number(selectedDay.gross_sales || 0).toFixed(2),
+                discount_amount: Number(selectedDay.discounts || 0).toFixed(2),
+                refund_amount: Number(selectedDay.refunds || 0).toFixed(2),
+                net_amount: Number(selectedDay.net_sales || 0).toFixed(2)
+            }];
+
+        const cols = [
+            { label: 'Order #', key: 'order_number' },
+            { label: 'Time', key: 'time' },
+            { label: 'Ticket / Table', key: 'ticket_name' },
+            { label: 'Cashier', key: 'cashier_name' },
+            { label: 'Branch', key: 'branch_name' },
+            { label: 'Payment Method', key: 'payment_method' },
+            { label: 'Gross Sales (PHP)', key: 'gross_amount' },
+            { label: 'Discounts (PHP)', key: 'discount_amount' },
+            { label: 'Refunds (PHP)', key: 'refund_amount' },
+            { label: 'Net Sales (PHP)', key: 'net_amount' }
+        ];
+
+        exportToCSV(`Daily_Sales_Detail_${targetDate}`, cols, rows);
+    };
+
+    const handlePrintDayPDF = () => {
+        if (!selectedDay) return;
+        const targetDate = selectedDay.date;
+        const dateFormatted = timeGrouping === 'Days' ? formatDate(selectedDay.date) : (selectedDay.displayDate || selectedDay.date);
+
+        const summary = dayDetailData?.summary || {
+            gross_sales: selectedDay.gross_sales,
+            refunds: selectedDay.refunds,
+            discounts: selectedDay.discounts,
+            net_sales: selectedDay.net_sales,
+            cogs: selectedDay.cogs,
+            gross_profit: selectedDay.gross_profit
+        };
+
+        const ordersList = dayDetailData?.orders || [];
+        const hasOrders = ordersList.length > 0;
+
+        const columns = hasOrders ? [
+            { label: 'Order #', key: 'order_number' },
+            { label: 'Time', key: 'created_at', format: (v) => new Date(v).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) },
+            { label: 'Ticket / Table', key: 'ticket_name' },
+            { label: 'Cashier', key: 'cashier_name' },
+            { label: 'Branch', key: 'branch_name' },
+            { label: 'Payment', key: 'payment_method' },
+            { label: 'Gross', key: 'gross_amount', align: 'right', format: (v) => `₱${Number(v || 0).toFixed(2)}` },
+            { label: 'Net Sales', key: 'net_amount', align: 'right', format: (v) => `₱${Number(v || 0).toFixed(2)}` }
+        ] : [
+            { label: 'Metric', key: 'metric' },
+            { label: 'Amount', key: 'amount', align: 'right' }
+        ];
+
+        const rows = hasOrders ? ordersList : [
+            { metric: 'Gross Sales', amount: formatCurrency(summary.gross_sales) },
+            { metric: 'Refunds', amount: formatCurrency(summary.refunds) },
+            { metric: 'Discounts', amount: formatCurrency(summary.discounts) },
+            { metric: 'Net Sales', amount: formatCurrency(summary.net_sales) },
+            { metric: 'Cost of Goods (COGS)', amount: formatCurrency(summary.cogs) },
+            { metric: 'Gross Profit', amount: formatCurrency(summary.gross_profit) }
+        ];
+
+        const totals = [
+            { label: 'Gross Sales', value: formatCurrency(summary.gross_sales) },
+            { label: 'Refunds', value: `-${formatCurrency(summary.refunds)}` },
+            { label: 'Discounts', value: `-${formatCurrency(summary.discounts)}` },
+            { label: 'Net Sales', value: formatCurrency(summary.net_sales), isBold: true },
+            { label: 'Cost of Goods (COGS)', value: formatCurrency(summary.cogs) },
+            { label: 'Gross Profit', value: formatCurrency(summary.gross_profit), isBold: true }
+        ];
+
+        printReportPDF({
+            title: `Daily Sales Report - ${dateFormatted}`,
+            subtitle: `Silingan Gastro POS • Detailed Breakdown for ${targetDate}`,
+            metadata: [
+                { label: 'Report Date', value: dateFormatted },
+                { label: 'Employee Filter', value: employeeId === 'all' ? 'All Employees' : (employees.find(e => String(e.id) === String(employeeId))?.name || employeeId) },
+                { label: 'Total Orders', value: ordersList.length > 0 ? String(ordersList.length) : (summary.total_orders || '-') }
+            ],
+            columns,
+            rows,
+            totals
+        });
+    };
+
+    const handleExport = () => {
+        const visibleCols = columns.filter(c => c.visible).map(c => ({
+            label: c.label,
+            key: c.key,
+            format: (val, row) => {
+                if (c.key === 'date') {
+                    return timeGrouping === 'Days' ? formatDate(row.date) : row.displayDate;
+                }
+                return val !== undefined && val !== null ? Number(val).toFixed(2) : '0.00';
+            }
+        }));
+
+        const filename = `Sales_Summary_${startDate}_to_${endDate}`;
+        exportToCSV(filename, visibleCols, displayData);
+    };
 
     useEffect(() => {
         fetchEmployees();
@@ -54,7 +245,7 @@ export default function AdminSalesSummary() {
 
     useEffect(() => {
         fetchSalesSummary();
-    }, [startDate, endDate, employeeId]);
+    }, [startDate, endDate, employeeId, branchId]);
 
     const fetchEmployees = async () => {
         try {
@@ -69,7 +260,7 @@ export default function AdminSalesSummary() {
     const fetchSalesSummary = async () => {
         setLoading(true);
         try {
-            const response = await fetch(`/api/reports/sales-summary?startDate=${startDate}&endDate=${endDate}&employeeId=${employeeId}`);
+            const response = await fetch(appendReportParams('/api/reports/sales-summary', { startDate, endDate, employeeId, branchId }));
             if (response.ok) {
                 const data = await response.json();
                 if (data.success) {
@@ -82,7 +273,7 @@ export default function AdminSalesSummary() {
                     
                     for (let dt = new Date(start); dt <= end; dt.setDate(dt.getDate() + 1)) {
                         allDates.push({
-                            date: dt.toISOString().split('T')[0],
+                            date: toManilaDateInput(dt),
                             gross_sales: 0,
                             refunds: 0,
                             discounts: 0,
@@ -129,8 +320,8 @@ export default function AdminSalesSummary() {
             end.setDate(end.getDate() + diffDays);
         }
 
-        setStartDate(start.toISOString().split('T')[0]);
-        setEndDate(end.toISOString().split('T')[0]);
+        setStartDate(toManilaDateInput(start));
+        setEndDate(toManilaDateInput(end));
     };
 
     const formatDate = (dateString) => {
@@ -156,7 +347,7 @@ export default function AdminSalesSummary() {
                 const diff = d.getDate() - dayOfWeek + (dayOfWeek === 0 ? -6 : 1); // Monday start
                 const weekStart = new Date(d);
                 weekStart.setDate(diff);
-                key = weekStart.toISOString().split('T')[0];
+                key = toManilaDateInput(weekStart);
                 
                 const weekEnd = new Date(weekStart);
                 weekEnd.setDate(weekStart.getDate() + 6);
@@ -195,6 +386,7 @@ export default function AdminSalesSummary() {
             <div className="flex flex-col space-y-6 max-w-7xl mx-auto pb-10">
                 {/* Top Controls */}
             <div className="flex items-center gap-4 bg-white/5 p-4 rounded-xl border border-white/10 backdrop-blur-md">
+                <ReportBranchFilter value={branchId} onChange={setBranchId} />
                 <div className="flex items-center bg-charcoal rounded-lg border border-charcoal-light overflow-hidden">
                     <button 
                         onClick={() => handleDateShift('prev')}
@@ -330,12 +522,24 @@ export default function AdminSalesSummary() {
             {/* Data Table */}
             <div className="glass-panel rounded-xl overflow-hidden flex flex-col">
                 <div className="p-4 border-b border-white/10 flex justify-between items-center bg-white/5">
-                    <span className="font-semibold text-white tracking-wide text-sm">EXPORT</span>
-                    <div className="flex items-center gap-4">
-                        <button className="text-gray-400 hover:text-white transition-colors">
-                            <Columns size={18} />
-                        </button>
-                        <button className="text-gray-400 hover:text-butterscotch transition-colors">
+                    <button 
+                        onClick={handleExport}
+                        className="font-semibold text-white tracking-wide text-sm hover:text-butterscotch transition-colors flex items-center gap-1.5 cursor-pointer"
+                        title="Export to CSV"
+                    >
+                        EXPORT
+                    </button>
+                    <div className="flex items-center gap-3">
+                        <ColumnVisibilityDropdown 
+                            columns={columns} 
+                            onChange={handleColumnsChange} 
+                            defaultColumns={defaultColumns} 
+                        />
+                        <button 
+                            onClick={handleExport}
+                            className="p-1.5 rounded-lg border border-white/10 text-gray-400 hover:text-butterscotch hover:bg-white/10 transition-colors cursor-pointer"
+                            title="Export to CSV"
+                        >
                             <Download size={18} />
                         </button>
                     </div>
@@ -344,19 +548,19 @@ export default function AdminSalesSummary() {
                     <table className="w-full text-left text-sm text-gray-400">
                         <thead className="text-xs uppercase bg-black/20 text-gray-500 border-b border-white/5">
                             <tr>
-                                <th className="px-6 py-4 font-semibold">Date</th>
-                                <th className="px-6 py-4 font-semibold text-right">Gross sales</th>
-                                <th className="px-6 py-4 font-semibold text-right">Refunds</th>
-                                <th className="px-6 py-4 font-semibold text-right">Discounts</th>
-                                <th className="px-6 py-4 font-semibold text-right">Net sales</th>
-                                <th className="px-6 py-4 font-semibold text-right">Cost of goods</th>
-                                <th className="px-6 py-4 font-semibold text-right">Gross profit</th>
+                                {isColVisible('date') && <th className="px-6 py-4 font-semibold">Date</th>}
+                                {isColVisible('gross_sales') && <th className="px-6 py-4 font-semibold text-right">Gross sales</th>}
+                                {isColVisible('refunds') && <th className="px-6 py-4 font-semibold text-right">Refunds</th>}
+                                {isColVisible('discounts') && <th className="px-6 py-4 font-semibold text-right">Discounts</th>}
+                                {isColVisible('net_sales') && <th className="px-6 py-4 font-semibold text-right">Net sales</th>}
+                                {isColVisible('cogs') && <th className="px-6 py-4 font-semibold text-right">Cost of goods</th>}
+                                {isColVisible('gross_profit') && <th className="px-6 py-4 font-semibold text-right">Gross profit</th>}
                             </tr>
                         </thead>
                         <tbody>
                             {!hasData ? (
                                 <tr>
-                                    <td colSpan="7" className="px-6 py-16 text-center">
+                                    <td colSpan={columns.filter(c => c.visible).length || 7} className="px-6 py-16 text-center">
                                         <div className="flex flex-col items-center justify-center text-gray-500">
                                             <div className="w-20 h-20 bg-white/5 rounded-full flex items-center justify-center mb-4">
                                                 <Receipt size={40} className="text-gray-400" />
@@ -368,14 +572,24 @@ export default function AdminSalesSummary() {
                                 </tr>
                             ) : (
                                 displayData.map((row, idx) => (
-                                    <tr key={idx} className="border-b border-white/5 hover:bg-white/5 transition-colors">
-                                        <td className="px-6 py-4 font-medium text-white">{timeGrouping === 'Days' ? formatDate(row.date) : row.displayDate}</td>
-                                        <td className="px-6 py-4 text-right text-white">{formatCurrency(row.gross_sales)}</td>
-                                        <td className="px-6 py-4 text-right text-white">{formatCurrency(row.refunds)}</td>
-                                        <td className="px-6 py-4 text-right text-white">{formatCurrency(row.discounts)}</td>
-                                        <td className="px-6 py-4 text-right text-white">{formatCurrency(row.net_sales)}</td>
-                                        <td className="px-6 py-4 text-right text-white">{formatCurrency(row.cogs)}</td>
-                                        <td className="px-6 py-4 text-right text-white">{formatCurrency(row.gross_profit)}</td>
+                                    <tr 
+                                        key={idx} 
+                                        onClick={() => handleRowClick(row)}
+                                        className="border-b border-white/5 hover:bg-butterscotch/10 transition-colors cursor-pointer group"
+                                        title="Click to view full detail, download PDF or Excel"
+                                    >
+                                        {isColVisible('date') && (
+                                            <td className="px-6 py-4 font-medium text-white flex items-center gap-2">
+                                                <span>{timeGrouping === 'Days' ? formatDate(row.date) : row.displayDate}</span>
+                                                <Eye size={13} className="text-gray-500 group-hover:text-butterscotch transition-colors shrink-0" />
+                                            </td>
+                                        )}
+                                        {isColVisible('gross_sales') && <td className="px-6 py-4 text-right text-white">{formatCurrency(row.gross_sales)}</td>}
+                                        {isColVisible('refunds') && <td className="px-6 py-4 text-right text-white">{formatCurrency(row.refunds)}</td>}
+                                        {isColVisible('discounts') && <td className="px-6 py-4 text-right text-white">{formatCurrency(row.discounts)}</td>}
+                                        {isColVisible('net_sales') && <td className="px-6 py-4 text-right text-white">{formatCurrency(row.net_sales)}</td>}
+                                        {isColVisible('cogs') && <td className="px-6 py-4 text-right text-white">{formatCurrency(row.cogs)}</td>}
+                                        {isColVisible('gross_profit') && <td className="px-6 py-4 text-right text-white">{formatCurrency(row.gross_profit)}</td>}
                                     </tr>
                                 ))
                             )}
@@ -405,6 +619,224 @@ export default function AdminSalesSummary() {
                 </div>
             </div>
             </div>
+
+            {/* Daily Full Detail Modal */}
+            {selectedDay && createPortal(
+                <div 
+                    className="fixed inset-0 z-[9999] bg-black/90 backdrop-blur-md flex items-center justify-center p-4 sm:p-6"
+                    onClick={() => setSelectedDay(null)}
+                >
+                    <div 
+                        className="bg-[#18191c] border border-white/20 rounded-3xl w-full max-w-4xl max-h-[90vh] flex flex-col shadow-[0_25px_70px_rgba(0,0,0,0.95)] overflow-hidden animate-fade-in-up"
+                        onClick={e => e.stopPropagation()}
+                    >
+                        {/* Header */}
+                        <div className="p-6 border-b border-white/10 flex items-center justify-between bg-[#15171a]">
+                            <div>
+                                <div className="flex items-center gap-2">
+                                    <h3 className="text-xl font-bold text-white tracking-wide">
+                                        Sales Detail: {timeGrouping === 'Days' ? formatDate(selectedDay.date) : (selectedDay.displayDate || selectedDay.date)}
+                                    </h3>
+                                    <span className="text-xs px-2.5 py-0.5 rounded-full bg-butterscotch/20 text-butterscotch border border-butterscotch/40 font-bold">
+                                        {selectedDay.date}
+                                    </span>
+                                </div>
+                                <p className="text-xs text-gray-400 mt-1">Comprehensive daily metrics, transactions and ordered items</p>
+                            </div>
+
+                            <div className="flex items-center gap-2.5">
+                                <button
+                                    onClick={handlePrintDayPDF}
+                                    className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-sm active:scale-95"
+                                    title="Download or Print as PDF"
+                                >
+                                    <Printer size={15} className="text-butterscotch" />
+                                    <span>Download PDF</span>
+                                </button>
+                                <button
+                                    onClick={handleExportDayExcel}
+                                    className="px-3.5 py-2 rounded-xl bg-butterscotch hover:bg-[#e5aa00] text-black text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer shadow-lg shadow-butterscotch/15 active:scale-95"
+                                    title="Download as Excel/CSV"
+                                >
+                                    <FileSpreadsheet size={15} />
+                                    <span>Export Excel</span>
+                                </button>
+                                <button 
+                                    onClick={() => setSelectedDay(null)}
+                                    className="p-2 rounded-xl bg-white/5 hover:bg-white/15 text-gray-400 hover:text-white transition-colors cursor-pointer ml-1"
+                                    aria-label="Close"
+                                >
+                                    <X size={18} />
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* Modal Body */}
+                        <div className="flex-1 overflow-y-auto p-6 space-y-6 custom-scrollbar bg-[#1c1e22]">
+                            {/* Summary Metrics Cards */}
+                            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                                <div className="p-3.5 rounded-2xl bg-[#25282e] border border-white/10 shadow-md">
+                                    <span className="text-[10px] text-gray-400 uppercase font-semibold block">Gross Sales</span>
+                                    <span className="text-sm font-bold text-white mt-1 block">
+                                        {formatCurrency(dayDetailData?.summary?.gross_sales || selectedDay.gross_sales)}
+                                    </span>
+                                </div>
+                                <div className="p-3.5 rounded-2xl bg-[#25282e] border border-white/10 shadow-md">
+                                    <span className="text-[10px] text-gray-400 uppercase font-semibold block">Refunds</span>
+                                    <span className="text-sm font-bold text-rose-400 mt-1 block">
+                                        -{formatCurrency(dayDetailData?.summary?.refunds || selectedDay.refunds)}
+                                    </span>
+                                </div>
+                                <div className="p-3.5 rounded-2xl bg-[#25282e] border border-white/10 shadow-md">
+                                    <span className="text-[10px] text-gray-400 uppercase font-semibold block">Discounts</span>
+                                    <span className="text-sm font-bold text-amber-400 mt-1 block">
+                                        -{formatCurrency(dayDetailData?.summary?.discounts || selectedDay.discounts)}
+                                    </span>
+                                </div>
+                                <div className="p-3.5 rounded-2xl bg-[#25282e] border border-white/10 shadow-md">
+                                    <span className="text-[10px] text-gray-400 uppercase font-semibold block">Net Sales</span>
+                                    <span className="text-sm font-black text-butterscotch mt-1 block">
+                                        {formatCurrency(dayDetailData?.summary?.net_sales || selectedDay.net_sales)}
+                                    </span>
+                                </div>
+                                <div className="p-3.5 rounded-2xl bg-[#25282e] border border-white/10 shadow-md">
+                                    <span className="text-[10px] text-gray-400 uppercase font-semibold block">COGS</span>
+                                    <span className="text-sm font-bold text-gray-300 mt-1 block">
+                                        {formatCurrency(dayDetailData?.summary?.cogs || selectedDay.cogs)}
+                                    </span>
+                                </div>
+                                <div className="p-3.5 rounded-2xl bg-[#25282e] border border-white/10 shadow-md">
+                                    <span className="text-[10px] text-gray-400 uppercase font-semibold block">Gross Profit</span>
+                                    <span className="text-sm font-black text-emerald-400 mt-1 block">
+                                        {formatCurrency(dayDetailData?.summary?.gross_profit || selectedDay.gross_profit)}
+                                    </span>
+                                </div>
+                            </div>
+
+                            {loadingDayDetail ? (
+                                <div className="py-20 flex flex-col items-center justify-center text-gray-400">
+                                    <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-butterscotch mb-3"></div>
+                                    <span className="text-xs">Loading day breakdown...</span>
+                                </div>
+                            ) : (
+                                <>
+                                    {/* Breakdown 1: Orders Transacted on this Date */}
+                                    <div>
+                                        <div className="flex items-center justify-between mb-3">
+                                            <h4 className="text-xs font-bold uppercase tracking-wider text-white">
+                                                Receipts / Orders ({dayDetailData?.orders?.length || 0})
+                                            </h4>
+                                            <span className="text-[11px] text-gray-500">Transacted during this period</span>
+                                        </div>
+
+                                        <div className="border border-white/10 rounded-2xl overflow-hidden bg-black/20">
+                                            <table className="w-full text-left text-xs">
+                                                <thead className="bg-black/40 text-gray-400 uppercase text-[10px] border-b border-white/10">
+                                                    <tr>
+                                                        <th className="px-4 py-3 font-semibold">Order #</th>
+                                                        <th className="px-4 py-3 font-semibold">Time</th>
+                                                        <th className="px-4 py-3 font-semibold">Ticket / Table</th>
+                                                        <th className="px-4 py-3 font-semibold">Cashier</th>
+                                                        <th className="px-4 py-3 font-semibold">Payment</th>
+                                                        <th className="px-4 py-3 font-semibold text-right">Gross</th>
+                                                        <th className="px-4 py-3 font-semibold text-right">Net</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-white/5">
+                                                    {(!dayDetailData?.orders || dayDetailData.orders.length === 0) ? (
+                                                        <tr>
+                                                            <td colSpan="7" className="px-4 py-8 text-center text-gray-500">
+                                                                No individual orders recorded for this date.
+                                                            </td>
+                                                        </tr>
+                                                    ) : (
+                                                        dayDetailData.orders.map(order => (
+                                                            <tr key={order.id} className="hover:bg-white/5 transition-colors">
+                                                                <td className="px-4 py-3 font-medium text-white">{order.order_number || `#${order.id}`}</td>
+                                                                <td className="px-4 py-3 text-gray-400">
+                                                                    {new Date(order.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                                                </td>
+                                                                <td className="px-4 py-3 text-gray-300">{order.ticket_name || '-'}</td>
+                                                                <td className="px-4 py-3 text-gray-300">{order.cashier_name || 'Staff'}</td>
+                                                                <td className="px-4 py-3">
+                                                                    <span className="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-gray-300 text-[10px] uppercase font-semibold">
+                                                                        {order.payment_method || 'Cash'}
+                                                                    </span>
+                                                                </td>
+                                                                <td className="px-4 py-3 text-right text-gray-300">
+                                                                    ₱{Number(order.gross_amount || 0).toFixed(2)}
+                                                                </td>
+                                                                <td className="px-4 py-3 text-right font-bold text-butterscotch">
+                                                                    ₱{Number(order.net_amount || 0).toFixed(2)}
+                                                                </td>
+                                                            </tr>
+                                                        ))
+                                                    )}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+
+                                    {/* Breakdown 2: Items Sold on this Date */}
+                                    <div>
+                                        <div className="flex items-center justify-between mb-3">
+                                            <h4 className="text-xs font-bold uppercase tracking-wider text-white">
+                                                Items Sold Breakdown ({dayDetailData?.items?.length || 0})
+                                            </h4>
+                                            <span className="text-[11px] text-gray-500">Grouped by product</span>
+                                        </div>
+
+                                        <div className="border border-white/10 rounded-2xl overflow-hidden bg-black/20">
+                                            <table className="w-full text-left text-xs">
+                                                <thead className="bg-black/40 text-gray-400 uppercase text-[10px] border-b border-white/10">
+                                                    <tr>
+                                                        <th className="px-4 py-3 font-semibold">Product Name</th>
+                                                        <th className="px-4 py-3 font-semibold">Category</th>
+                                                        <th className="px-4 py-3 font-semibold text-center">Qty Sold</th>
+                                                        <th className="px-4 py-3 font-semibold text-right">Unit Price</th>
+                                                        <th className="px-4 py-3 font-semibold text-right">Total Amount</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-white/5">
+                                                    {(!dayDetailData?.items || dayDetailData.items.length === 0) ? (
+                                                        <tr>
+                                                            <td colSpan="5" className="px-4 py-8 text-center text-gray-500">
+                                                                No item breakdown data recorded for this date.
+                                                            </td>
+                                                        </tr>
+                                                    ) : (
+                                                        dayDetailData.items.map((item, i) => (
+                                                            <tr key={i} className="hover:bg-white/5 transition-colors">
+                                                                <td className="px-4 py-3 font-medium text-white">{item.item_name}</td>
+                                                                <td className="px-4 py-3 text-gray-400">{item.category_name || 'Uncategorized'}</td>
+                                                                <td className="px-4 py-3 text-center text-white font-bold">{item.quantity}</td>
+                                                                <td className="px-4 py-3 text-right text-gray-300">₱{Number(item.price || 0).toFixed(2)}</td>
+                                                                <td className="px-4 py-3 text-right font-bold text-white">₱{Number(item.total_amount || 0).toFixed(2)}</td>
+                                                            </tr>
+                                                        ))
+                                                    )}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+                                </>
+                            )}
+                        </div>
+
+                        {/* Footer */}
+                        <div className="p-4 border-t border-white/10 flex justify-between items-center bg-[#121316] text-xs text-gray-400">
+                            <span>Silingan Gastro POS Daily Detailed Audit</span>
+                            <button
+                                onClick={() => setSelectedDay(null)}
+                                className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold transition-colors cursor-pointer"
+                            >
+                                Close Detail
+                            </button>
+                        </div>
+                    </div>
+                </div>,
+                document.body
+            )}
         </AdminLayout>
     );
 }

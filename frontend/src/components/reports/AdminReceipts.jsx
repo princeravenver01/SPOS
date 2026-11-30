@@ -7,9 +7,16 @@ import {
     Receipt,
     ReceiptText,
     Undo2,
-    Search
+    Search,
+    X,
+    Printer,
+    Loader2,
+    Check,
+    AlertCircle
 } from 'lucide-react';
 import AdminLayout from '../AdminLayout';
+import ReportBranchFilter from './ReportBranchFilter';
+import { appendReportParams, toManilaDateInput } from '../../utils/reportFilters';
 
 export default function AdminReceipts() {
     const [salesData, setSalesData] = useState([]);
@@ -26,11 +33,107 @@ export default function AdminReceipts() {
     const thirtyDaysAgo = new Date();
     thirtyDaysAgo.setDate(today.getDate() - 30);
     
-    const [startDate, setStartDate] = useState(thirtyDaysAgo.toISOString().split('T')[0]);
-    const [endDate, setEndDate] = useState(today.toISOString().split('T')[0]);
+    const [startDate, setStartDate] = useState(toManilaDateInput(thirtyDaysAgo));
+    const [endDate, setEndDate] = useState(toManilaDateInput(today));
     const [employeeId, setEmployeeId] = useState('all');
+    const [branchId, setBranchId] = useState('all');
     
     const [employees, setEmployees] = useState([]);
+    const [selectedReceipt, setSelectedReceipt] = useState(null);
+    const [receiptLoading, setReceiptLoading] = useState(false);
+    const [printState, setPrintState] = useState(null);
+    const [printerSelectModal, setPrinterSelectModal] = useState({ isOpen: false, printers: [], loading: false, selectedPrinterId: null });
+
+    const openPrinterSelect = async () => {
+        if (!selectedReceipt) return;
+        setPrinterSelectModal({ isOpen: true, printers: [], loading: true, selectedPrinterId: null });
+        try {
+            const bId = selectedReceipt.branch_id || '';
+            const devId = selectedReceipt.pos_device_id || '';
+            const res = await fetch(`/api/printers?branch_id=${bId}`);
+            let list = [];
+            if (res.ok) {
+                list = await res.json();
+            }
+            // If branch filter returns empty, get all active printers
+            if (list.length === 0) {
+                const fallbackRes = await fetch('/api/printers');
+                if (fallbackRes.ok) list = await fallbackRes.json();
+            }
+            const defaultPrinter = list.find(p => p.type === 'counter') || list[0] || null;
+            setPrinterSelectModal({
+                isOpen: true,
+                printers: list,
+                loading: false,
+                selectedPrinterId: defaultPrinter ? defaultPrinter.id : null
+            });
+        } catch (e) {
+            console.error('Failed to load printers:', e);
+            setPrinterSelectModal({ isOpen: true, printers: [], loading: false, selectedPrinterId: null });
+        }
+    };
+
+    const confirmReprint = async (printerId) => {
+        const r = selectedReceipt;
+        setPrinterSelectModal(prev => ({ ...prev, isOpen: false }));
+        setPrintState({ type: 'loading', msg: 'Sending to printer...' });
+        try {
+            const res = await fetch('/api/printers/print-receipt', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    branch_id: r.branch_id,
+                    pos_device_id: r.pos_device_id,
+                    printer_id: printerId || null,
+                    receipt: {
+                        orderId: r.id,
+                        is_reprint: true,
+                        created_at: r.created_at,
+                        receipt_number: `POS-${r.id}`,
+                        store_name: r.branch_name,
+                        branch_address: r.branch_address || '',
+                        pos_device_name: r.pos_device_name || undefined,
+                        cashier_name: r.employee_name,
+                        customer_name: r.customer_name || 'Walk-in Guest',
+                        dining_option: r.dining_option_name || undefined,
+                        items: r.items.map(i => ({
+                            name: i.name,
+                            quantity: parseFloat(i.quantity),
+                            price: parseFloat(i.price_at_time),
+                            comment: i.notes || undefined,
+                            customization: i.customization || undefined
+                        })),
+                        subtotal: r.gross_amount,
+                        discount_amount: r.discount_amount,
+                        total_amount: r.total_amount,
+                        payments: r.payments.map(p => ({ method: p.payment_method, amount: p.amount_paid }))
+                    }
+                })
+            });
+            const data = await res.json();
+            if (data.success) setPrintState({ type: 'success', msg: `Reprinted on ${data.printer}` });
+            else setPrintState({ type: 'error', msg: data.error || 'Print failed' });
+        } catch (e) {
+            setPrintState({ type: 'error', msg: 'Failed to reach printer: ' + e.message });
+        }
+    };
+
+    const openReceipt = async (id) => {
+        setReceiptLoading(true);
+        setPrintState(null);
+        setSelectedReceipt({ id });
+        try {
+            const res = await fetch(`/api/reports/receipts/${id}`);
+            const data = await res.json();
+            if (data.success) setSelectedReceipt(data.receipt);
+            else setSelectedReceipt(null);
+        } catch (e) {
+            console.error('Failed to load receipt', e);
+            setSelectedReceipt(null);
+        } finally {
+            setReceiptLoading(false);
+        }
+    };
 
     useEffect(() => {
         fetchEmployees();
@@ -38,7 +141,7 @@ export default function AdminReceipts() {
 
     useEffect(() => {
         fetchReceipts();
-    }, [startDate, endDate, employeeId]);
+    }, [startDate, endDate, employeeId, branchId]);
 
     const fetchEmployees = async () => {
         try {
@@ -53,7 +156,7 @@ export default function AdminReceipts() {
     const fetchReceipts = async () => {
         setLoading(true);
         try {
-            const response = await fetch(`/api/reports/receipts?startDate=${startDate}&endDate=${endDate}&employeeId=${employeeId}`);
+            const response = await fetch(appendReportParams('/api/reports/receipts', { startDate, endDate, employeeId, branchId }));
             if (response.ok) {
                 const data = await response.json();
                 if (data.success) {
@@ -96,8 +199,8 @@ export default function AdminReceipts() {
             end.setDate(end.getDate() + diffDays);
         }
 
-        setStartDate(start.toISOString().split('T')[0]);
-        setEndDate(end.toISOString().split('T')[0]);
+        setStartDate(toManilaDateInput(start));
+        setEndDate(toManilaDateInput(end));
     };
 
     return (
@@ -105,6 +208,7 @@ export default function AdminReceipts() {
             <div className="flex flex-col space-y-6 max-w-7xl mx-auto pb-10">
                 {/* Top Controls */}
                 <div className="flex items-center gap-4 bg-white/5 p-4 rounded-xl border border-white/10 backdrop-blur-md">
+                    <ReportBranchFilter value={branchId} onChange={setBranchId} />
                     <div className="flex items-center bg-charcoal rounded-lg border border-charcoal-light overflow-hidden">
                         <button 
                             onClick={() => handleDateShift('prev')}
@@ -235,8 +339,8 @@ export default function AdminReceipts() {
                                     </tr>
                                 ) : (
                                     salesData.map((row, idx) => (
-                                        <tr key={idx} className="border-b border-white/5 hover:bg-white/5 transition-colors">
-                                            <td className="px-6 py-4 font-medium text-white">{row.receipt_no}</td>
+                                        <tr key={idx} onClick={() => openReceipt(row.receipt_no)} className="border-b border-white/5 hover:bg-white/5 transition-colors cursor-pointer">
+                                            <td className="px-6 py-4 font-medium text-butterscotch">#{String(row.receipt_no).padStart(4, '0')}</td>
                                             <td className="px-6 py-4 text-white">{formatDateTime(row.date)}</td>
                                             <td className="px-6 py-4 text-white">{row.employee_name}</td>
                                             <td className="px-6 py-4 text-white">{row.customer_name || '-'}</td>
@@ -279,6 +383,207 @@ export default function AdminReceipts() {
                     </div>
                 </div>
             </div>
+
+            {selectedReceipt && (
+                <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-center justify-center p-4 animate-fade-in" onClick={() => setSelectedReceipt(null)}>
+                    <div className="bg-charcoal border border-charcoal-light rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col shadow-2xl overflow-hidden" onClick={e => e.stopPropagation()}>
+                        <div className="flex items-center justify-between px-6 py-4 border-b border-charcoal-light bg-charcoal-dark/40">
+                            <div>
+                                <h3 className="text-lg font-bold text-white tracking-wide">Receipt #{String(selectedReceipt.id).padStart(4, '0')}</h3>
+                                <p className="text-xs text-gray-400 mt-0.5">Order details and payment receipt</p>
+                            </div>
+                            <button onClick={() => setSelectedReceipt(null)} className="text-gray-400 hover:text-white p-1 rounded-lg hover:bg-white/5 transition-colors"><X size={20} /></button>
+                        </div>
+                        {receiptLoading || !selectedReceipt.items ? (
+                            <div className="p-16 flex flex-col items-center justify-center gap-3">
+                                <Loader2 size={32} className="animate-spin text-butterscotch" />
+                                <span className="text-xs text-gray-400">Loading receipt details...</span>
+                            </div>
+                        ) : (
+                            <>
+                                <div className="p-6 space-y-5 text-sm overflow-y-auto custom-scrollbar flex-1">
+                                    <div className="grid grid-cols-2 gap-3 text-white font-medium bg-charcoal-dark/30 p-3.5 rounded-xl border border-white/5">
+                                        <div><span className="text-gray-400 block text-xs">Date</span>{formatDateTime(selectedReceipt.created_at)}</div>
+                                        <div><span className="text-gray-400 block text-xs">Status</span><span className={`uppercase font-bold ${selectedReceipt.status === 'refunded' ? 'text-[#EA4335]' : 'text-[#34A853]'}`}>{selectedReceipt.status}</span></div>
+                                        <div><span className="text-gray-400 block text-xs">Employee</span>{selectedReceipt.employee_name}</div>
+                                        <div><span className="text-gray-400 block text-xs">Customer</span>{selectedReceipt.customer_name || '-'}</div>
+                                        <div><span className="text-gray-400 block text-xs">Branch</span>{selectedReceipt.branch_name || '-'}</div>
+                                        <div><span className="text-gray-400 block text-xs">POS Device</span><span className="text-butterscotch">{selectedReceipt.pos_device_name || 'Counter POS'}</span></div>
+                                        <div><span className="text-gray-400 block text-xs">Dining Option</span>{selectedReceipt.dining_option_name || '-'}</div>
+                                        {selectedReceipt.ticket_name && <div><span className="text-gray-400 block text-xs">Ticket</span>{selectedReceipt.ticket_name}</div>}
+                                    </div>
+
+                                    <div className="border-t border-white/10 pt-4">
+                                        <div className="text-xs uppercase text-gray-400 font-semibold mb-2">Items</div>
+                                        {selectedReceipt.items.length === 0 ? (
+                                            <p className="text-gray-500">No items recorded.</p>
+                                        ) : selectedReceipt.items.map(it => (
+                                            <div key={it.id} className="flex justify-between py-1.5 text-gray-200">
+                                                <div>
+                                                    <span>{parseFloat(it.quantity)} x {it.name}</span>
+                                                    {it.notes && <div className="text-xs text-gray-500">{it.notes}</div>}
+                                                </div>
+                                                <span>{formatCurrency(it.quantity * it.price_at_time)}</span>
+                                            </div>
+                                        ))}
+                                    </div>
+
+                                    <div className="border-t border-white/10 pt-4 space-y-1.5">
+                                        <div className="flex justify-between text-white"><span>Gross</span><span>{formatCurrency(selectedReceipt.gross_amount)}</span></div>
+                                        {parseFloat(selectedReceipt.discount_amount) > 0 && (
+                                            <div className="flex justify-between text-white"><span>Discount{selectedReceipt.discount_name ? ` (${selectedReceipt.discount_name})` : ''}</span><span>-{formatCurrency(selectedReceipt.discount_amount)}</span></div>
+                                        )}
+                                        {parseFloat(selectedReceipt.refund_amount) > 0 && (
+                                            <div className="flex justify-between text-[#EA4335]"><span>Refunded</span><span>-{formatCurrency(selectedReceipt.refund_amount)}</span></div>
+                                        )}
+                                        <div className="flex justify-between text-white font-bold text-base pt-1"><span>Total</span><span>{formatCurrency(selectedReceipt.total_amount)}</span></div>
+                                    </div>
+
+                                    <div className="border-t border-white/10 pt-4">
+                                        <div className="text-xs uppercase text-gray-400 font-semibold mb-2">Payments</div>
+                                        {selectedReceipt.payments.length === 0 ? (
+                                            <p className="text-gray-500">No payments recorded.</p>
+                                        ) : selectedReceipt.payments.map((p, i) => (
+                                            <div key={i} className="flex justify-between text-gray-200 capitalize"><span>{p.payment_method}</span><span>{formatCurrency(p.amount_paid)}</span></div>
+                                        ))}
+                                    </div>
+
+                                    {printState && (
+                                        <div className={`p-3 rounded-lg text-xs flex items-center gap-2 ${
+                                            printState.type === 'loading' ? 'bg-butterscotch/10 text-butterscotch border border-butterscotch/20' :
+                                            printState.type === 'success' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' :
+                                            'bg-rose-500/10 text-rose-400 border border-rose-500/20'
+                                        }`}>
+                                            {printState.type === 'loading' && <Loader2 size={14} className="animate-spin" />}
+                                            {printState.type === 'success' && <Check size={14} />}
+                                            {printState.type === 'error' && <AlertCircle size={14} />}
+                                            <span>{printState.msg}</span>
+                                        </div>
+                                    )}
+                                </div>
+
+                                <div className="px-6 py-4 border-t border-charcoal-light bg-charcoal-dark/40 flex items-center justify-between gap-4">
+                                    <button 
+                                        type="button"
+                                        onClick={() => setSelectedReceipt(null)}
+                                        className="px-4 py-2 text-xs font-semibold text-gray-400 hover:text-white rounded-lg hover:bg-white/5 transition-colors"
+                                    >
+                                        Close
+                                    </button>
+                                    <button 
+                                        type="button"
+                                        onClick={openPrinterSelect}
+                                        disabled={printState?.type === 'loading'}
+                                        className="px-5 py-2.5 bg-butterscotch hover:bg-butterscotch/90 text-charcoal-dark font-bold text-xs uppercase tracking-wider rounded-lg transition-all flex items-center gap-2 shadow-lg shadow-butterscotch/20 active:scale-95 disabled:opacity-50 cursor-pointer"
+                                    >
+                                        {printState?.type === 'loading' ? (
+                                            <>
+                                                <Loader2 size={14} className="animate-spin" />
+                                                Reprinting...
+                                            </>
+                                        ) : (
+                                            <>
+                                                <Printer size={14} />
+                                                Reprint Receipt
+                                            </>
+                                        )}
+                                    </button>
+                                </div>
+                            </>
+                        )}
+                    </div>
+                </div>
+            )}
+
+            {/* Printer Selection Modal */}
+            {printerSelectModal.isOpen && (
+                <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-[110] flex items-center justify-center p-4 animate-fade-in" onClick={() => setPrinterSelectModal(prev => ({ ...prev, isOpen: false }))}>
+                    <div className="bg-charcoal border border-charcoal-light rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-5" onClick={e => e.stopPropagation()}>
+                        <div className="flex items-center justify-between pb-3 border-b border-charcoal-light">
+                            <div className="flex items-center gap-3">
+                                <div className="w-10 h-10 rounded-xl bg-butterscotch/10 flex items-center justify-center text-butterscotch border border-butterscotch/20">
+                                    <Printer size={20} />
+                                </div>
+                                <div>
+                                    <h3 className="text-base font-bold text-white">Select Printer to Reprint</h3>
+                                    <p className="text-xs text-gray-400">Choose which printer receives Receipt #{String(selectedReceipt?.id).padStart(4, '0')}</p>
+                                </div>
+                            </div>
+                            <button onClick={() => setPrinterSelectModal(prev => ({ ...prev, isOpen: false }))} className="text-gray-400 hover:text-white p-1 rounded-lg hover:bg-white/5"><X size={18} /></button>
+                        </div>
+
+                        {printerSelectModal.loading ? (
+                            <div className="py-10 flex flex-col items-center justify-center gap-2 text-gray-400">
+                                <Loader2 size={24} className="animate-spin text-butterscotch" />
+                                <span className="text-xs">Finding available printers...</span>
+                            </div>
+                        ) : printerSelectModal.printers.length === 0 ? (
+                            <div className="py-8 text-center text-gray-400 space-y-2">
+                                <AlertCircle size={32} className="mx-auto text-amber-400" />
+                                <p className="text-sm font-medium text-white">No Active Printers Configured</p>
+                                <p className="text-xs text-gray-400 max-w-xs mx-auto">Please add or activate thermal printers in Settings &rarr; Printers.</p>
+                            </div>
+                        ) : (
+                            <div className="space-y-2.5 max-h-64 overflow-y-auto custom-scrollbar">
+                                {printerSelectModal.printers.map(p => {
+                                    const isSelected = printerSelectModal.selectedPrinterId === p.id;
+                                    return (
+                                        <div
+                                            key={p.id}
+                                            onClick={() => setPrinterSelectModal(prev => ({ ...prev, selectedPrinterId: p.id }))}
+                                            className={`p-3.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between ${
+                                                isSelected 
+                                                    ? 'bg-butterscotch/15 border-butterscotch/50 shadow-md shadow-butterscotch/5' 
+                                                    : 'bg-charcoal-dark/40 border-white/5 hover:border-white/20 hover:bg-white/5'
+                                            }`}
+                                        >
+                                            <div className="space-y-0.5">
+                                                <div className="flex items-center gap-2">
+                                                    <span className="font-semibold text-sm text-white">{p.name}</span>
+                                                    <span className={`text-[10px] px-2 py-0.5 rounded-full uppercase font-bold tracking-wider ${
+                                                        p.type === 'counter' ? 'bg-blue-500/10 text-blue-400 border border-blue-500/20' : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                                                    }`}>
+                                                        {p.type}
+                                                    </span>
+                                                </div>
+                                                <div className="text-xs text-gray-400 flex items-center gap-3">
+                                                    <span>IP: {p.ip_address}:{p.port || 9100}</span>
+                                                    <span>Width: {p.paper_width || '58mm'}</span>
+                                                    {p.pos_device_name && <span className="text-butterscotch">POS: {p.pos_device_name}</span>}
+                                                </div>
+                                            </div>
+                                            <div className={`w-5 h-5 rounded-full border flex items-center justify-center transition-colors ${
+                                                isSelected ? 'border-butterscotch bg-butterscotch text-charcoal' : 'border-white/20'
+                                            }`}>
+                                                {isSelected && <Check size={12} strokeWidth={3} />}
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        )}
+
+                        <div className="pt-3 border-t border-charcoal-light flex items-center justify-end gap-3">
+                            <button
+                                type="button"
+                                onClick={() => setPrinterSelectModal(prev => ({ ...prev, isOpen: false }))}
+                                className="px-4 py-2 text-xs font-semibold text-gray-400 hover:text-white rounded-lg hover:bg-white/5"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="button"
+                                disabled={!printerSelectModal.selectedPrinterId || printerSelectModal.loading}
+                                onClick={() => confirmReprint(printerSelectModal.selectedPrinterId)}
+                                className="px-5 py-2.5 bg-butterscotch hover:bg-butterscotch/90 text-charcoal-dark font-bold text-xs uppercase tracking-wider rounded-lg transition-all flex items-center gap-2 shadow-lg shadow-butterscotch/20 disabled:opacity-40 cursor-pointer active:scale-95"
+                            >
+                                <Printer size={14} />
+                                Reprint on Selected
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </AdminLayout>
     );
 }

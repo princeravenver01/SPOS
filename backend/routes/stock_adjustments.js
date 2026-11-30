@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const db = require('../db');
+const { checkAndSendLowStockAlert } = require('../services/lowStockNotifier');
 
 // Utility to fetch items for an SA
 async function getSaWithItems(saId) {
@@ -123,6 +124,10 @@ router.post('/', async (req, res) => {
         }
 
         await conn.commit();
+        if (items && items.length > 0) {
+            const productIds = items.map(i => i.product_id).filter(Boolean);
+            checkAndSendLowStockAlert(productIds, branch_id).catch(e => console.error(e));
+        }
         res.status(201).json({ id: saId, sa_number, message: 'Stock Adjustment created and inventory updated' });
     } catch (err) {
         await conn.rollback();

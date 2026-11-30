@@ -1,11 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { Settings, Plus, Trash2, Edit2, Store, CheckCircle, Loader2, AlertTriangle } from 'lucide-react';
+import { Settings, Plus, Trash2, Edit2, Store, CheckCircle, Loader2, AlertTriangle, ArrowLeft } from 'lucide-react';
 import AdminLayout from './AdminLayout';
 
 export default function AdminModifiers() {
     const [modifiers, setModifiers] = useState([]);
     const [branches, setBranches] = useState([]);
-    const [managingBranchId, setManagingBranchId] = useState('');
+    const [managingBranchId, setManagingBranchId] = useState(null);
 
     const [isAdding, setIsAdding] = useState(false);
     const [editingId, setEditingId] = useState(null);
@@ -44,9 +44,6 @@ export default function AdminModifiers() {
             const res = await fetch('/api/branches');
             const data = await res.json();
             setBranches(data);
-            if (data.length > 0) {
-                setManagingBranchId(data[0].id);
-            }
         } catch (err) {
             console.error('Failed to fetch branches', err);
         }
@@ -163,46 +160,61 @@ export default function AdminModifiers() {
     return (
         <AdminLayout>
             <div className="flex flex-col h-full">
-                <div className="flex items-end justify-between mb-8">
-                    <div>
-                        <h2 className="text-3xl font-bold text-white mb-2">Modifiers</h2>
-                        <p className="text-sm text-gray-400">Create sets of options (like toppings or add-ons) to apply to items at sale.</p>
-                    </div>
-                    {!isAdding && managingBranchId && (
-                        <button 
-                            onClick={() => setIsAdding(true)}
-                            className="bg-butterscotch hover:bg-butterscotch/90 text-charcoal font-bold px-6 py-3 rounded-xl transition-colors shadow-[0_0_15px_rgba(251,189,5,0.2)] flex items-center gap-2"
-                        >
-                            <Plus size={20} /> Add Modifier
-                        </button>
-                    )}
-                </div>
+                {!managingBranchId ? (
+                    <div className="flex-1 flex flex-col items-center justify-center p-8 max-w-4xl mx-auto w-full animate-fade-in-up">
+                        <div className="w-16 h-16 rounded-full bg-butterscotch/20 flex items-center justify-center mb-6">
+                            <Store size={32} className="text-butterscotch" />
+                        </div>
+                        <h2 className="text-3xl font-bold text-white mb-3">Select Branch to Manage Modifiers</h2>
+                        <p className="text-gray-400 mb-8 text-center max-w-lg">Choose a branch to view, add, or edit its specific modifier groups.</p>
 
-                {!isAdding && (
-                    <div className="mb-8 p-6 glass-card rounded-2xl border border-charcoal-light flex items-center justify-between">
-                        <div className="flex items-center gap-4">
-                            <div className="bg-charcoal p-3 rounded-xl border border-white/5">
-                                <Store size={24} className="text-butterscotch" />
-                            </div>
-                            <div>
-                                <h3 className="text-lg font-bold text-white">Select Branch to Manage Modifiers</h3>
-                                <p className="text-sm text-gray-400">Choose a branch to view, add, or edit its specific modifier groups.</p>
-                            </div>
-                        </div>
-                        <div className="w-64">
-                            <select 
-                                value={managingBranchId}
-                                onChange={(e) => setManagingBranchId(Number(e.target.value))}
-                                className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-butterscotch transition-colors appearance-none cursor-pointer"
-                            >
-                                <option value="" disabled>Select Branch</option>
-                                {branches.map(b => (
-                                    <option key={b.id} value={b.id} className="text-gray-900">{b.name}</option>
-                                ))}
-                            </select>
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 w-full">
+                            {branches.map(branch => (
+                                <button
+                                    key={branch.id}
+                                    onClick={() => setManagingBranchId(branch.id)}
+                                    className="glass-card p-6 rounded-2xl hover:border-butterscotch transition-all group text-left flex flex-col items-start gap-3"
+                                >
+                                    <div className="p-3 rounded-lg bg-charcoal group-hover:bg-butterscotch/20 transition-colors">
+                                        <Store size={24} className="text-gray-400 group-hover:text-butterscotch transition-colors" />
+                                    </div>
+                                    <div>
+                                        <h3 className="text-xl font-bold text-white group-hover:text-butterscotch transition-colors">{branch.name}</h3>
+                                        <p className="text-sm text-gray-500 mt-1 line-clamp-2">{branch.address}</p>
+                                    </div>
+                                </button>
+                            ))}
+                            {branches.length === 0 && (
+                                <div className="col-span-full text-center p-8 border border-dashed border-white/20 rounded-xl text-gray-500">
+                                    No branches configured. Please add a branch in Settings first.
+                                </div>
+                            )}
                         </div>
                     </div>
-                )}
+                ) : (
+                    <>
+                        <div className="flex items-end justify-between mb-8">
+                            <div>
+                                <button 
+                                    onClick={() => { setManagingBranchId(null); handleCancel(); }}
+                                    className="text-butterscotch hover:text-white flex items-center gap-2 text-sm font-bold mb-4 transition-colors"
+                                >
+                                    <ArrowLeft size={16} /> Back to Branch Selection
+                                </button>
+                                <h2 className="text-3xl font-bold text-white mb-2 flex items-center gap-3">
+                                    Modifiers <span className="text-sm font-normal text-gray-400 bg-black/30 px-3 py-1 rounded-full border border-white/5">{branches.find(b => b.id === managingBranchId)?.name}</span>
+                                </h2>
+                                <p className="text-sm text-gray-400">Create sets of options (like toppings or add-ons) to apply to items at sale.</p>
+                            </div>
+                            {!isAdding && (
+                                <button 
+                                    onClick={() => setIsAdding(true)}
+                                    className="bg-butterscotch hover:bg-butterscotch/90 text-charcoal font-bold px-6 py-3 rounded-xl transition-colors shadow-[0_0_15px_rgba(251,189,5,0.2)] flex items-center gap-2"
+                                >
+                                    <Plus size={20} /> Add Modifier
+                                </button>
+                            )}
+                        </div>
 
                 <div className="flex-1 overflow-y-auto">
                     {isAdding && (
@@ -379,12 +391,14 @@ export default function AdminModifiers() {
                         </div>
                     )}
                 </div>
+                </>
+                )}
             </div>
 
             {/* Delete Modal */}
             {deleteModal && (
                 <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center animate-fade-in">
-                    <div className="bg-[#1a1f2e] border border-white/10 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-fade-in-up">
+                    <div className="bg-charcoal border border-white/10 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-fade-in-up">
                         <div className="flex items-center gap-4 mb-4 text-red-400">
                             <div className="p-3 bg-red-500/20 rounded-full">
                                 <AlertTriangle size={24} />

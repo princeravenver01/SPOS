@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const pool = require('../db');
+const { checkAndSendLowStockAlert } = require('../services/lowStockNotifier');
 
 router.get('/', async (req, res) => {
     try {
@@ -139,6 +140,7 @@ router.post('/', async (req, res) => {
         }
 
         await connection.commit();
+        checkAndSendLowStockAlert(productId, branch_id).catch(e => console.error(e));
         res.status(201).json({ id: productId });
     } catch (err) {
         await connection.rollback();
@@ -203,14 +205,55 @@ router.put('/:id', async (req, res) => {
             );
         }
 
-        // 3. Sync variants
-        await connection.query('DELETE FROM product_variants WHERE product_id = ?', [id]);
+        // 3. Sync variants (UPSERT / update without breaking foreign key references in order_items)
         if (hasVariants && generatedVariants && generatedVariants.length > 0) {
-            const varValues = generatedVariants.map(v => [id, v.name, v.sku || null, v.price || 0, v.stock || 0]);
-            await connection.query(
-                'INSERT INTO product_variants (product_id, name, sku, price, stock) VALUES ?',
-                [varValues]
-            );
+            const [existingVariants] = await connection.query('SELECT id, name FROM product_variants WHERE product_id = ?', [id]);
+            const keptVariantIds = [];
+
+            for (const v of generatedVariants) {
+                // If variant has an existing numerical ID or matching name
+                const matched = existingVariants.find(ev => (v.id && String(ev.id) === String(v.id)) || ev.name.toLowerCase() === (v.name || '').toLowerCase());
+                if (matched) {
+                    await connection.query(
+                        'UPDATE product_variants SET name = ?, sku = ?, price = ?, stock = ? WHERE id = ?',
+                        [v.name, v.sku || null, v.price || 0, v.stock || 0, matched.id]
+                    );
+                    keptVariantIds.push(matched.id);
+                } else {
+                    const [insResult] = await connection.query(
+                        'INSERT INTO product_variants (product_id, name, sku, price, stock) VALUES (?, ?, ?, ?, ?)',
+                        [id, v.name, v.sku || null, v.price || 0, v.stock || 0]
+                    );
+                    keptVariantIds.push(insResult.insertId);
+                }
+            }
+
+            // Remove any old variants that were deleted, but only if not referenced, or null out in order_items
+            const removedVariants = existingVariants.filter(ev => !keptVariantIds.includes(ev.id));
+            for (const rv of removedVariants) {
+                try {
+                    await connection.query('DELETE FROM product_variants WHERE id = ?', [rv.id]);
+                } catch (delErr) {
+                    if (delErr.code === 'ER_ROW_IS_REFERENCED_2') {
+                        // Soft delete / preserve for historic receipt reference
+                        await connection.query('UPDATE product_variants SET stock = 0 WHERE id = ?', [rv.id]);
+                    } else {
+                        throw delErr;
+                    }
+                }
+            }
+        } else if (!hasVariants) {
+            // If variants turned off, attempt to clean up or soft-zero
+            const [existingVariants] = await connection.query('SELECT id FROM product_variants WHERE product_id = ?', [id]);
+            for (const ev of existingVariants) {
+                try {
+                    await connection.query('DELETE FROM product_variants WHERE id = ?', [ev.id]);
+                } catch (delErr) {
+                    if (delErr.code === 'ER_ROW_IS_REFERENCED_2') {
+                        await connection.query('UPDATE product_variants SET stock = 0 WHERE id = ?', [ev.id]);
+                    }
+                }
+            }
         }
 
         // 4. Sync modifiers
@@ -224,6 +267,7 @@ router.put('/:id', async (req, res) => {
         }
 
         await connection.commit();
+        checkAndSendLowStockAlert(id, branch_id).catch(e => console.error(e));
         res.json({ success: true });
     } catch (err) {
         await connection.rollback();

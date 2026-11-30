@@ -15,6 +15,7 @@ export default function AdminProductions() {
     const [formNotes, setFormNotes] = useState('');
     const [formItems, setFormItems] = useState([]);
     const [productSearch, setProductSearch] = useState('');
+    const [branchChangeConfirm, setBranchChangeConfirm] = useState(null); // { targetBranchId }
     const [toast, setToast] = useState(null);
 
     const showToast = (type, message) => {
@@ -103,9 +104,31 @@ export default function AdminProductions() {
         setFormNotes('');
         setFormItems([]);
         setProductSearch('');
+        setBranchChangeConfirm(null);
+    };
+
+    const handleBranchChange = (newBranchId) => {
+        if (formItems && formItems.length > 0 && String(newBranchId) !== String(formBranchId)) {
+            setBranchChangeConfirm({ targetBranchId: newBranchId });
+            return;
+        }
+        applyBranchChange(newBranchId);
+    };
+
+    const applyBranchChange = (newBranchId) => {
+        const shouldClear = !newBranchId || (formBranchId && String(newBranchId) !== String(formBranchId));
+        setFormBranchId(newBranchId);
+        if (shouldClear) {
+            setFormItems([]);
+        }
+        setProductSearch('');
+        setBranchChangeConfirm(null);
     };
 
     const addItem = (product) => {
+        if (!formBranchId) {
+            return showToast('error', 'Please select a branch first.');
+        }
         if (!formItems.find(i => i.product_id === product.id)) {
             setFormItems([...formItems, {
                 product_id: product.id,
@@ -258,8 +281,8 @@ export default function AdminProductions() {
                                 <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">Branch *</label>
                                 <select 
                                     value={formBranchId} 
-                                    onChange={(e) => setFormBranchId(e.target.value)}
-                                    className="w-full max-w-md bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-butterscotch transition-colors appearance-none"
+                                    onChange={(e) => handleBranchChange(e.target.value)}
+                                    className="w-full max-w-md bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-white focus:outline-none focus:border-butterscotch transition-colors appearance-none cursor-pointer"
                                 >
                                     <option value="">Select a branch</option>
                                     {branches.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
@@ -341,7 +364,7 @@ export default function AdminProductions() {
                                         className="w-full bg-black/40 border border-white/10 rounded-xl pl-12 pr-4 py-4 text-white focus:outline-none focus:border-butterscotch transition-all placeholder:text-gray-500 disabled:opacity-50"
                                     />
                                     {productSearch && filteredSearch.length > 0 && (
-                                        <div className="absolute z-20 w-full mt-2 bg-[#1a1f2e] border border-white/10 rounded-xl shadow-2xl max-h-60 overflow-y-auto">
+                                        <div className="absolute z-20 w-full mt-2 bg-charcoal border border-white/10 rounded-xl shadow-2xl max-h-60 overflow-y-auto">
                                             {filteredSearch.map(product => (
                                                 <div 
                                                     key={product.id}
@@ -358,7 +381,7 @@ export default function AdminProductions() {
                                         </div>
                                     )}
                                     {productSearch && filteredSearch.length === 0 && (
-                                        <div className="absolute z-20 w-full mt-2 bg-[#1a1f2e] border border-white/10 rounded-xl p-4 text-center text-gray-500">
+                                        <div className="absolute z-20 w-full mt-2 bg-charcoal border border-white/10 rounded-xl p-4 text-center text-gray-500">
                                             No composite items found matching "{productSearch}"
                                         </div>
                                     )}
@@ -437,6 +460,39 @@ export default function AdminProductions() {
                                 <p className="text-gray-800">{selectedProduction.notes}</p>
                             </div>
                         )}
+                    </div>
+                </div>
+            )}
+
+            {/* Branch Change Confirmation Modal */}
+            {branchChangeConfirm && (
+                <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center animate-fade-in">
+                    <div className="bg-charcoal border border-white/10 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-fade-in-up">
+                        <div className="flex items-center gap-4 mb-4 text-amber-400">
+                            <div className="p-3 bg-amber-500/20 rounded-full">
+                                <AlertTriangle size={24} />
+                            </div>
+                            <h3 className="text-xl font-bold text-white">Change Branch?</h3>
+                        </div>
+                        <p className="text-gray-300 mb-6 text-sm leading-relaxed">
+                            Changing or deselecting the branch will <strong className="text-white">remove all {formItems.length} currently added items</strong> from this production. Are you sure you want to proceed?
+                        </p>
+                        <div className="flex justify-end gap-3">
+                            <button 
+                                type="button"
+                                onClick={() => setBranchChangeConfirm(null)} 
+                                className="px-5 py-2.5 rounded-xl text-gray-300 font-medium hover:bg-white/10 transition-colors"
+                            >
+                                Cancel
+                            </button>
+                            <button 
+                                type="button"
+                                onClick={() => applyBranchChange(branchChangeConfirm.targetBranchId)} 
+                                className="px-5 py-2.5 rounded-xl bg-butterscotch hover:bg-butterscotch/90 text-charcoal font-bold transition-colors shadow-[0_0_15px_rgba(251,189,5,0.2)]"
+                            >
+                                Yes, Remove Items
+                            </button>
+                        </div>
                     </div>
                 </div>
             )}

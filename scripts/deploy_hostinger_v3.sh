@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+HOME_DIR=/home/u721094550
+DOMAIN_ROOT="$HOME_DIR/domains/silingan.online"
+PUBLIC_ROOT="$DOMAIN_ROOT/public_html"
+BACKEND_ROOT="$DOMAIN_ROOT/backend"
+ARCHIVE="$HOME_DIR/spos-v3-20261108.zip"
+NODE_BIN_DIR="$HOME_DIR/.nvm/versions/node/v20.20.2/bin"
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+RELEASE_ROOT="$HOME_DIR/.spos-releases/v3-$STAMP"
+BACKUP_ROOT="$HOME_DIR/.spos-backups/pre-v3-$STAMP"
+PREVIOUS_ADMIN="$PUBLIC_ROOT/.admin_pre_v3_$STAMP"
+PREVIOUS_POS="$PUBLIC_ROOT/.pos_pre_v3_$STAMP"
+FAILED_ADMIN="$PUBLIC_ROOT/.admin_failed_v3_$STAMP"
+FAILED_POS="$PUBLIC_ROOT/.pos_failed_v3_$STAMP"
+STAGED_ADMIN="$PUBLIC_ROOT/.admin_stage_v3_$STAMP"
+STAGED_POS="$PUBLIC_ROOT/.pos_stage_v3_$STAMP"
+BACKEND_FILES=(
+  routes/dashboard.js
+  routes/orders.js
+  routes/reports.js
+  routes/shifts.js
+  lib/dashboardQueries.js
+  lib/reportFilters.js
+  lib/shiftScope.js
+  lib/orderLock.js
+  services/inventoryService.js
+)
+
+export PATH="$NODE_BIN_DIR:$PATH"
+admin_swapped=0
+pos_swapped=0
+backend_deployed=0
+htaccess_deployed=0
+
+rollback() {
+  status=$?
+  trap - ERR
+  set +e
+  printf 'DEPLOY_FAILED status=%s; rolling back\n' "$status" >&2
+
+  if [[ "$backend_deployed" == 1 ]]; then
+    if [[ -s "$BACKUP_ROOT/backend-existing.tar.gz" ]]; then
+      tar -xzf "$BACKUP_ROOT/backend-existing.tar.gz" -C "$BACKEND_ROOT"
+    fi
+    if [[ -f "$BACKUP_ROOT/backend-new-files.txt" ]]; then
+      while IFS= read -r relative_path; do
+        [[ -n "$relative_path" ]] && rm -f -- "$BACKEND_ROOT/$relative_path"
+      done < "$BACKUP_ROOT/backend-new-files.txt"
+    fi
+  fi
+
+  if [[ "$htaccess_deployed" == 1 && -f "$BACKUP_ROOT/public_html/.htaccess" ]]; then
+    cp -a "$BACKUP_ROOT/public_html/.htaccess" "$PUBLIC_ROOT/.htaccess"
+  fi
+
+  if [[ "$admin_swapped" == 1 && -d "$PREVIOUS_ADMIN" ]]; then
+    [[ -d "$PUBLIC_ROOT/admin" ]] && mv "$PUBLIC_ROOT/admin" "$FAILED_ADMIN"
+    mv "$PREVIOUS_ADMIN" "$PUBLIC_ROOT/admin"
+  fi
+  if [[ "$pos_swapped" == 1 && -d "$PREVIOUS_POS" ]]; then
+    [[ -d "$PUBLIC_ROOT/pos" ]] && mv "$PUBLIC_ROOT/pos" "$FAILED_POS"
+    mv "$PREVIOUS_POS" "$PUBLIC_ROOT/pos"
+  fi
+
+  pm2 restart spos-backend --update-env >/dev/null 2>&1 || true
+  printf 'ROLLBACK_COMPLETE backup=%s\n' "$BACKUP_ROOT" >&2
+  exit "$status"
+}
+trap rollback ERR
+
+command -v unzip >/dev/null
+command -v node >/dev/null
+command -v pm2 >/dev/null
+command -v curl >/dev/null
+[[ -f "$ARCHIVE" ]]
+[[ -d "$PUBLIC_ROOT/admin" ]]
+[[ -d "$PUBLIC_ROOT/pos" ]]
+[[ -f "$BACKEND_ROOT/server.js" ]]
+
+mkdir -p "$RELEASE_ROOT" "$BACKUP_ROOT/public_html"
+unzip -q "$ARCHIVE" -d "$RELEASE_ROOT"
+
+[[ -f "$RELEASE_ROOT/public_html/admin/index.html" ]]
+[[ -f "$RELEASE_ROOT/public_html/pos/index.html" ]]
+for relative_path in "${BACKEND_FILES[@]}"; do
+  [[ -f "$RELEASE_ROOT/backend_patch/$relative_path" ]]
+done
+
+cp -a "$PUBLIC_ROOT/admin" "$BACKUP_ROOT/public_html/admin"
+cp -a "$PUBLIC_ROOT/pos" "$BACKUP_ROOT/public_html/pos"
+[[ -f "$PUBLIC_ROOT/.htaccess" ]] && cp -a "$PUBLIC_ROOT/.htaccess" "$BACKUP_ROOT/public_html/.htaccess"
+
+existing_backend_files=()
+: > "$BACKUP_ROOT/backend-new-files.txt"
+for relative_path in "${BACKEND_FILES[@]}"; do
+  if [[ -f "$BACKEND_ROOT/$relative_path" ]]; then
+    existing_backend_files+=("$relative_path")
+  else
+    printf '%s\n' "$relative_path" >> "$BACKUP_ROOT/backend-new-files.txt"
+  fi
+done
+if (( ${#existing_backend_files[@]} > 0 )); then
+  tar -czf "$BACKUP_ROOT/backend-existing.tar.gz" -C "$BACKEND_ROOT" "${existing_backend_files[@]}"
+fi
+
+cp -a "$RELEASE_ROOT/public_html/admin" "$STAGED_ADMIN"
+cp -a "$RELEASE_ROOT/public_html/pos" "$STAGED_POS"
+mv "$PUBLIC_ROOT/admin" "$PREVIOUS_ADMIN"
+mv "$STAGED_ADMIN" "$PUBLIC_ROOT/admin"
+admin_swapped=1
+mv "$PUBLIC_ROOT/pos" "$PREVIOUS_POS"
+mv "$STAGED_POS" "$PUBLIC_ROOT/pos"
+pos_swapped=1
+cp -a "$RELEASE_ROOT/public_html/.htaccess" "$PUBLIC_ROOT/.htaccess"
+htaccess_deployed=1
+
+mkdir -p "$BACKEND_ROOT/lib" "$BACKEND_ROOT/services" "$BACKEND_ROOT/routes"
+for relative_path in "${BACKEND_FILES[@]}"; do
+  cp -a "$RELEASE_ROOT/backend_patch/$relative_path" "$BACKEND_ROOT/$relative_path"
+  chmod 0644 "$BACKEND_ROOT/$relative_path"
+done
+backend_deployed=1
+
+for relative_path in "${BACKEND_FILES[@]}"; do
+  node --check "$BACKEND_ROOT/$relative_path" >/dev/null
+done
+
+pm2 restart spos-backend --update-env >/dev/null
+
+healthy=0
+for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  products_code="$(curl --unix-socket "$BACKEND_ROOT/app.sock" -sS -o /dev/null -w '%{http_code}' --max-time 15 'http://localhost/api/products?branch_id=1' || true)"
+  shifts_code="$(curl --unix-socket "$BACKEND_ROOT/app.sock" -sS -o /dev/null -w '%{http_code}' --max-time 15 'http://localhost/api/shifts/history?branch_id=1' || true)"
+  pos_code="$(curl -sS -o /tmp/spos-v3-pos-health.html -w '%{http_code}' --max-time 15 'https://pos.silingan.online/pos/' || true)"
+  admin_code="$(curl -sS -o /tmp/spos-v3-admin-health.html -w '%{http_code}' --max-time 15 'https://pos.silingan.online/admin/' || true)"
+  printf 'HEALTH attempt=%s socket_products=%s socket_shifts=%s pos=%s admin=%s\n' \
+    "$attempt" "$products_code" "$shifts_code" "$pos_code" "$admin_code"
+
+  if [[ "$products_code" == 200 && "$shifts_code" == 200 && "$pos_code" == 200 && "$admin_code" == 200 ]] \
+    && grep -q '/pos/assets/' /tmp/spos-v3-pos-health.html \
+    && grep -q '/admin/assets/' /tmp/spos-v3-admin-health.html; then
+    healthy=1
+    break
+  fi
+  sleep 5
+done
+[[ "$healthy" == 1 ]]
+
+trap - ERR
+printf 'DEPLOY_OK stamp=%s backup=%s release=%s\n' "$STAMP" "$BACKUP_ROOT" "$RELEASE_ROOT"

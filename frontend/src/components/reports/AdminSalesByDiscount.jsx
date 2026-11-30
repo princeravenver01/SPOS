@@ -5,9 +5,17 @@ import {
     ChevronRight,
     User,
     Receipt,
-    Columns
+    Columns,
+    Download,
+    FileText,
+    Eye,
+    X,
+    Percent
 } from 'lucide-react';
 import AdminLayout from '../AdminLayout';
+import { exportToCSV, printReportPDF } from '../../utils/exportUtils';
+import ReportBranchFilter from './ReportBranchFilter';
+import { appendReportParams, toManilaDateInput } from '../../utils/reportFilters';
 
 export default function AdminSalesByDiscount() {
     const [salesData, setSalesData] = useState([]);
@@ -19,11 +27,104 @@ export default function AdminSalesByDiscount() {
     const thirtyDaysAgo = new Date();
     thirtyDaysAgo.setDate(today.getDate() - 30);
     
-    const [startDate, setStartDate] = useState(thirtyDaysAgo.toISOString().split('T')[0]);
-    const [endDate, setEndDate] = useState(today.toISOString().split('T')[0]);
+    const [startDate, setStartDate] = useState(toManilaDateInput(thirtyDaysAgo));
+    const [endDate, setEndDate] = useState(toManilaDateInput(today));
     const [employeeId, setEmployeeId] = useState('all');
+    const [branchId, setBranchId] = useState('all');
     
     const [employees, setEmployees] = useState([]);
+
+    const [selectedDiscount, setSelectedDiscount] = useState(null);
+    const [discountDetailData, setDiscountDetailData] = useState(null);
+    const [loadingDiscountDetail, setLoadingDiscountDetail] = useState(false);
+
+    const handleRowClick = async (disc) => {
+        setSelectedDiscount(disc);
+        setLoadingDiscountDetail(true);
+        try {
+            const queryParams = new URLSearchParams({
+                startDate,
+                endDate
+            });
+            if (employeeId !== 'all') queryParams.append('employeeId', employeeId);
+            if (branchId !== 'all') queryParams.append('branchId', branchId);
+            queryParams.append('discountName', disc.name);
+
+            const res = await fetch(`/api/reports/sales-by-discount/detail?${queryParams.toString()}`);
+            if (res.ok) {
+                const data = await res.json();
+                setDiscountDetailData(data);
+            } else {
+                setDiscountDetailData({ orders: [] });
+            }
+        } catch (e) {
+            setDiscountDetailData({ orders: [] });
+        } finally {
+            setLoadingDiscountDetail(false);
+        }
+    };
+
+    const handleExportDiscountExcel = () => {
+        if (!selectedDiscount) return;
+        const filename = `Discount_Detail_${(selectedDiscount.name || 'Discount').replace(/[^a-zA-Z0-9_-]/g, '_')}_${startDate}_to_${endDate}`;
+        const orders = discountDetailData?.orders || [];
+        
+        if (orders.length > 0) {
+            exportToCSV(filename, [
+                { label: 'Order / Receipt #', key: 'order_id', format: (val, row) => row.order_number || `#${row.order_id || row.id}` },
+                { label: 'Date & Time', key: 'created_at', format: v => v ? new Date(v).toLocaleString() : '-' },
+                { label: 'Ticket / Table', key: 'ticket_name', format: v => v || '-' },
+                { label: 'Cashier', key: 'cashier_name', format: v => v || 'Staff' },
+                { label: 'Gross (PHP)', key: 'gross_amount', format: v => Number(v || 0).toFixed(2) },
+                { label: 'Discount (PHP)', key: 'discount_amount', format: v => Number(v || 0).toFixed(2) },
+                { label: 'Net (PHP)', key: 'net_amount', format: v => Number(v || 0).toFixed(2) }
+            ], orders);
+        } else {
+            exportToCSV(filename, [
+                { label: 'Discount Name', key: 'name' },
+                { label: 'Discounts Applied', key: 'discounts_applied' },
+                { label: 'Amount Discounted (PHP)', key: 'amount_discounted', format: v => Number(v || 0).toFixed(2) }
+            ], [selectedDiscount]);
+        }
+    };
+
+    const handlePrintDiscountPDF = () => {
+        if (!selectedDiscount) return;
+        const orders = discountDetailData?.orders || [];
+        printReportPDF({
+            title: `Discount Audit: ${selectedDiscount.name}`,
+            subtitle: `Silingan Gastro POS - Reductions Applied (${startDate} to ${endDate})`,
+            metadata: [
+                { label: 'Discount Type', value: selectedDiscount.name },
+                { label: 'Date Range', value: `${startDate} to ${endDate}` },
+                { label: 'Times Applied', value: String(selectedDiscount.discounts_applied) },
+                { label: 'Total Discount Value', value: formatCurrency(selectedDiscount.amount_discounted) }
+            ],
+            columns: [
+                { label: 'Order #', key: 'order_id', format: (v, r) => r.order_number || `#${r.order_id || r.id}` },
+                { label: 'Date & Time', key: 'created_at', format: v => v ? new Date(v).toLocaleString() : '-' },
+                { label: 'Ticket / Table', key: 'ticket_name', format: v => v || '-' },
+                { label: 'Cashier', key: 'cashier_name', format: v => v || 'Staff' },
+                { label: 'Gross', key: 'gross_amount', align: 'right', format: v => `₱${Number(v || 0).toFixed(2)}` },
+                { label: 'Deduction', key: 'discount_amount', align: 'right', format: v => `-₱${Number(v || 0).toFixed(2)}` },
+                { label: 'Net', key: 'net_amount', align: 'right', format: v => `₱${Number(v || 0).toFixed(2)}` }
+            ],
+            rows: orders,
+            totals: [
+                { label: 'Discounts Applied', value: String(selectedDiscount.discounts_applied) },
+                { label: 'Total Value Discounted', value: formatCurrency(selectedDiscount.amount_discounted), isBold: true }
+            ]
+        });
+    };
+
+    const handleExport = () => {
+        const filename = `Sales_By_Discount_${startDate}_to_${endDate}`;
+        exportToCSV(filename, [
+            { label: 'Name', key: 'name' },
+            { label: 'Discounts applied', key: 'discounts_applied' },
+            { label: 'Amount discounted (PHP)', key: 'amount_discounted', format: v => Number(v || 0).toFixed(2) }
+        ], salesData || []);
+    };
 
     useEffect(() => {
         fetchEmployees();
@@ -31,7 +132,7 @@ export default function AdminSalesByDiscount() {
 
     useEffect(() => {
         fetchSalesByDiscount();
-    }, [startDate, endDate, employeeId]);
+    }, [startDate, endDate, employeeId, branchId]);
 
     const fetchEmployees = async () => {
         try {
@@ -46,7 +147,7 @@ export default function AdminSalesByDiscount() {
     const fetchSalesByDiscount = async () => {
         setLoading(true);
         try {
-            const response = await fetch(`/api/reports/sales-by-discount?startDate=${startDate}&endDate=${endDate}&employeeId=${employeeId}`);
+            const response = await fetch(appendReportParams('/api/reports/sales-by-discount', { startDate, endDate, employeeId, branchId }));
             if (response.ok) {
                 const data = await response.json();
                 if (data.success) {
@@ -79,8 +180,8 @@ export default function AdminSalesByDiscount() {
             end.setDate(end.getDate() + diffDays);
         }
 
-        setStartDate(start.toISOString().split('T')[0]);
-        setEndDate(end.toISOString().split('T')[0]);
+        setStartDate(toManilaDateInput(start));
+        setEndDate(toManilaDateInput(end));
     };
 
     return (
@@ -88,6 +189,7 @@ export default function AdminSalesByDiscount() {
             <div className="flex flex-col space-y-6 max-w-7xl mx-auto pb-10">
                 {/* Top Controls */}
                 <div className="flex items-center gap-4 bg-white/5 p-4 rounded-xl border border-white/10 backdrop-blur-md">
+                    <ReportBranchFilter value={branchId} onChange={setBranchId} />
                     <div className="flex items-center bg-charcoal rounded-lg border border-charcoal-light overflow-hidden">
                         <button 
                             onClick={() => handleDateShift('prev')}
@@ -142,7 +244,13 @@ export default function AdminSalesByDiscount() {
                         </div>
                     )}
                     <div className="p-4 border-b border-white/10 flex justify-between items-center bg-white/5">
-                        <span className="font-semibold text-white tracking-wide text-sm">EXPORT</span>
+                        <button 
+                            onClick={handleExport}
+                            className="font-semibold text-white tracking-wide text-sm hover:text-butterscotch transition-colors flex items-center gap-1.5 cursor-pointer"
+                            title="Export to CSV"
+                        >
+                            <Download size={16} /> EXPORT
+                        </button>
                     </div>
                     <div className="overflow-x-auto">
                         <table className="w-full text-left text-sm text-gray-400 whitespace-nowrap">
@@ -168,10 +276,18 @@ export default function AdminSalesByDiscount() {
                                     </tr>
                                 ) : (
                                     salesData.map((row, idx) => (
-                                        <tr key={idx} className="border-b border-white/5 hover:bg-white/5 transition-colors">
-                                            <td className="px-6 py-4 font-medium text-white">{row.name}</td>
-                                            <td className="px-6 py-4 text-center text-white">{row.discounts_applied}</td>
-                                            <td className="px-6 py-4 text-right text-white font-medium">{formatCurrency(row.amount_discounted)}</td>
+                                        <tr 
+                                            key={idx} 
+                                            onClick={() => handleRowClick(row)}
+                                            className="border-b border-white/5 hover:bg-butterscotch/10 transition-colors cursor-pointer group"
+                                            title="Click to view discount orders breakdown, download PDF or Excel"
+                                        >
+                                            <td className="px-6 py-4 font-medium text-white flex items-center gap-2">
+                                                <span>{row.name}</span>
+                                                <Eye size={13} className="text-gray-500 group-hover:text-butterscotch transition-colors shrink-0" />
+                                            </td>
+                                            <td className="px-6 py-4 text-center text-white font-bold">{row.discounts_applied}</td>
+                                            <td className="px-6 py-4 text-right text-butterscotch font-bold">{formatCurrency(row.amount_discounted)}</td>
                                         </tr>
                                     ))
                                 )}
@@ -201,6 +317,127 @@ export default function AdminSalesByDiscount() {
                     </div>
                 </div>
             </div>
+
+            {/* Discount Detail Modal */}
+            {selectedDiscount && (
+                <div className="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+                    <div className="glass-panel w-full max-w-4xl max-h-[90vh] rounded-2xl flex flex-col overflow-hidden border border-white/10 shadow-2xl animate-fade-in-up">
+                        <div className="p-6 border-b border-white/10 flex justify-between items-center bg-white/5">
+                            <div className="flex items-center gap-3">
+                                <div className="p-2.5 rounded-xl bg-butterscotch/10 text-butterscotch border border-butterscotch/20">
+                                    <Percent size={20} />
+                                </div>
+                                <div>
+                                    <h3 className="text-xl font-bold text-white flex items-center gap-2">
+                                        <span>{selectedDiscount.name}</span>
+                                    </h3>
+                                    <p className="text-xs text-gray-400 mt-0.5">
+                                        All orders where discount was applied from {startDate} to {endDate}
+                                    </p>
+                                </div>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                                <button
+                                    onClick={handlePrintDiscountPDF}
+                                    className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-butterscotch hover:text-charcoal text-white text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border border-white/10 shadow-sm"
+                                    title="Download or print formatted PDF breakdown"
+                                >
+                                    <Download size={14} /> Download PDF
+                                </button>
+                                <button
+                                    onClick={handleExportDiscountExcel}
+                                    className="px-3.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-500 hover:text-white text-emerald-400 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border border-emerald-500/30 shadow-sm"
+                                    title="Download detailed Excel/CSV spreadsheet"
+                                >
+                                    <Download size={14} /> Export Excel
+                                </button>
+                                <button
+                                    onClick={() => setSelectedDiscount(null)}
+                                    className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white transition-colors cursor-pointer ml-1"
+                                >
+                                    <X size={18} />
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="p-6 overflow-y-auto space-y-6 flex-1">
+                            <div className="grid grid-cols-2 gap-4">
+                                <div className="p-4 rounded-2xl bg-black/30 border border-white/5">
+                                    <span className="text-xs text-gray-400 uppercase font-semibold block">Discounts Applied</span>
+                                    <span className="text-2xl font-black text-white mt-1 block">{selectedDiscount.discounts_applied}</span>
+                                </div>
+                                <div className="p-4 rounded-2xl bg-black/30 border border-white/5">
+                                    <span className="text-xs text-gray-400 uppercase font-semibold block">Total Amount Discounted</span>
+                                    <span className="text-2xl font-black text-butterscotch mt-1 block">{formatCurrency(selectedDiscount.amount_discounted)}</span>
+                                </div>
+                            </div>
+
+                            {loadingDiscountDetail ? (
+                                <div className="py-20 flex flex-col items-center justify-center text-gray-400">
+                                    <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-butterscotch mb-3"></div>
+                                    <span className="text-xs">Loading orders with discounts...</span>
+                                </div>
+                            ) : (
+                                <div>
+                                    <div className="flex items-center justify-between mb-3">
+                                        <h4 className="text-xs font-bold uppercase tracking-wider text-white">
+                                            Orders Affected ({discountDetailData?.orders?.length || 0})
+                                        </h4>
+                                    </div>
+
+                                    <div className="border border-white/10 rounded-2xl overflow-hidden bg-black/20">
+                                        <table className="w-full text-left text-xs">
+                                            <thead className="bg-black/40 text-gray-400 uppercase text-[10px] border-b border-white/10">
+                                                <tr>
+                                                    <th className="px-4 py-3 font-semibold">Order / Receipt</th>
+                                                    <th className="px-4 py-3 font-semibold">Date & Time</th>
+                                                    <th className="px-4 py-3 font-semibold">Ticket / Table</th>
+                                                    <th className="px-4 py-3 font-semibold">Cashier</th>
+                                                    <th className="px-4 py-3 font-semibold text-right">Gross</th>
+                                                    <th className="px-4 py-3 font-semibold text-right">Discount</th>
+                                                    <th className="px-4 py-3 font-semibold text-right">Net</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-white/5">
+                                                {(!discountDetailData?.orders || discountDetailData.orders.length === 0) ? (
+                                                    <tr>
+                                                        <td colSpan="7" className="px-4 py-8 text-center text-gray-500">
+                                                            No orders found with discounts.
+                                                        </td>
+                                                    </tr>
+                                                ) : (
+                                                    discountDetailData.orders.map((ord, i) => (
+                                                        <tr key={i} className="hover:bg-white/5 transition-colors">
+                                                            <td className="px-4 py-3 font-medium text-white">{ord.order_number || `#${ord.order_id || ord.id}`}</td>
+                                                            <td className="px-4 py-3 text-gray-400">{new Date(ord.created_at).toLocaleString()}</td>
+                                                            <td className="px-4 py-3 text-gray-300">{ord.ticket_name || '-'}</td>
+                                                            <td className="px-4 py-3 text-gray-300">{ord.cashier_name || 'Staff'}</td>
+                                                            <td className="px-4 py-3 text-right text-gray-300">₱{Number(ord.gross_amount || 0).toFixed(2)}</td>
+                                                            <td className="px-4 py-3 text-right text-butterscotch font-bold">-₱{Number(ord.discount_amount || 0).toFixed(2)}</td>
+                                                            <td className="px-4 py-3 text-right font-bold text-white">₱{Number(ord.net_amount || 0).toFixed(2)}</td>
+                                                        </tr>
+                                                    ))
+                                                )}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="p-4 border-t border-white/10 flex justify-between items-center bg-black/40 text-xs text-gray-400">
+                            <span>Silingan Gastro POS Discount Breakdown</span>
+                            <button
+                                onClick={() => setSelectedDiscount(null)}
+                                className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold transition-colors cursor-pointer"
+                            >
+                                Close Detail
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </AdminLayout>
     );
 }

@@ -231,7 +231,7 @@ export default function PosGrid() {
             {/* MOBILE TOP BAR (Visible on < md) */}
             <div className="md:hidden flex items-center justify-between p-3 border-b border-white/10 glass-panel z-20 shrink-0">
                 <div className="flex items-center gap-2">
-                    <img src="/logo.png" alt="Logo" className="h-6 w-auto" />
+                    <img src={`${import.meta.env.BASE_URL}logo.png`} alt="Logo" className="h-6 w-auto" />
                     <span className="font-bold text-sm tracking-wide text-white">Silingan POS</span>
                 </div>
                 <button 
@@ -262,7 +262,7 @@ export default function PosGrid() {
             {/* DESKTOP LEFT SIDEBAR - CATEGORIES (Hidden on mobile, visible md:flex) */}
             <div className="hidden md:flex md:w-48 lg:w-56 glass-panel flex-col h-full border-r border-white/10 z-20 shrink-0">
                 <div className="p-5 border-b border-white/10 text-center flex items-center justify-center gap-2">
-                    <img src="/logo.png" alt="Logo" className="h-6" />
+                    <img src={`${import.meta.env.BASE_URL}logo.png`} alt="Logo" className="h-6" />
                     <span className="font-bold text-white tracking-wide">Menu</span>
                 </div>
                 <div className="overflow-y-auto custom-scrollbar flex-1 p-3 space-y-2">

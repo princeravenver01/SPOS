@@ -33,11 +33,8 @@ export default function AdminProducts() {
     const [branches, setBranches] = useState([]);
     const [managingBranchId, setManagingBranchId] = useState(null);
 
-    const [isAdding, setIsAdding] = useState(false);
-    const [editingId, setEditingId] = useState(null);
-    
-    // Complex Form State
-    const [newProduct, setNewProduct] = useState({
+    // Initial Product Form State
+    const initialProductState = {
         name: '', category_id: '', description: '', available: true, soldBy: 'each',
         price: '', cost: '', sku: '', barcode: '',
         isComposite: false, useProduction: false, components: [],
@@ -45,7 +42,29 @@ export default function AdminProducts() {
         hasVariants: false, variantOptions: [], generatedVariants: [],
         modifiers: [],
         labelColor: '#fbbd05', image: null
-    });
+    };
+
+    const [isAdding, setIsAdding] = useState(false);
+    const [editingId, setEditingId] = useState(null);
+    
+    // Complex Form State
+    const [newProduct, setNewProduct] = useState(initialProductState);
+
+    const handleOpenAdd = () => {
+        setEditingId(null);
+        setNewProduct(initialProductState);
+        setSkuStatus(null);
+        setComponentSearch('');
+        setIsAdding(true);
+    };
+
+    const handleCloseForm = () => {
+        setIsAdding(false);
+        setEditingId(null);
+        setNewProduct(initialProductState);
+        setSkuStatus(null);
+        setComponentSearch('');
+    };
 
     const [skuStatus, setSkuStatus] = useState(null); // 'available' | 'taken' | null
     const [componentSearch, setComponentSearch] = useState('');
@@ -161,9 +180,17 @@ export default function AdminProducts() {
         if (componentSearch.trim() === '') {
             setFilteredComponents([]);
         } else {
-            setFilteredComponents(products.filter(p => p.name.toLowerCase().includes(componentSearch.toLowerCase())));
+            const query = componentSearch.toLowerCase();
+            const existingComponentIds = (newProduct.components || []).map(c => c.id);
+            setFilteredComponents(
+                products.filter(p => 
+                    p.id !== editingId && 
+                    !existingComponentIds.includes(p.id) &&
+                    p.name.toLowerCase().includes(query)
+                )
+            );
         }
-    }, [componentSearch, products]);
+    }, [componentSearch, products, editingId, newProduct.components]);
 
     const addComponent = (product) => {
         if (!newProduct.components.some(c => c.id === product.id)) {
@@ -246,8 +273,13 @@ export default function AdminProducts() {
 
     // Generate Cartesian Product of variants to create sub-items
     useEffect(() => {
-        if (!newProduct.hasVariants || newProduct.variantOptions.length === 0) {
+        if (!newProduct.hasVariants) {
             setNewProduct(prev => ({ ...prev, generatedVariants: [] }));
+            return;
+        }
+
+        if (newProduct.variantOptions.length === 0) {
+            // In edit mode or before options are added, preserve existing generatedVariants!
             return;
         }
 
@@ -297,13 +329,14 @@ export default function AdminProducts() {
 
     const handleEdit = (p) => {
         setEditingId(p.id);
+        const existingModIds = Array.isArray(p.modifiers) ? p.modifiers.map(m => (typeof m === 'object' ? m.id : m)) : [];
         setNewProduct({
             name: p.name || '', category_id: p.category_id || '', description: p.description || '', available: p.is_available, soldBy: p.sold_by || 'each',
             price: p.price || '', cost: p.cost || '', sku: p.sku || '', barcode: p.barcode || '',
             isComposite: p.is_composite, useProduction: p.use_production, components: p.components || [],
             trackStock: p.track_stock, inStock: p.in_stock || '', lowStock: p.low_stock || '',
-            hasVariants: p.hasVariants, variantOptions: [], generatedVariants: p.generatedVariants || [],
-            modifiers: p.modifiers || [],
+            hasVariants: !!p.hasVariants, variantOptions: [], generatedVariants: p.generatedVariants || [],
+            modifiers: existingModIds,
             labelColor: p.label_color || '#fbbd05', image: p.image_url || null
         });
         setIsAdding(true);
@@ -331,6 +364,7 @@ export default function AdminProducts() {
             low_stock: newProduct.lowStock,
             hasVariants: newProduct.hasVariants,
             generatedVariants: newProduct.generatedVariants,
+            modifiers: Array.isArray(newProduct.modifiers) ? newProduct.modifiers.map(m => (typeof m === 'object' ? m.id : m)) : [],
             label_color: newProduct.labelColor,
             image_url: newProduct.image
         };
@@ -498,7 +532,7 @@ export default function AdminProducts() {
                         <div className="flex items-end justify-between mb-8">
                             <div>
                                 <button 
-                                    onClick={() => { setManagingBranchId(null); setIsAdding(false); }}
+                                    onClick={() => { setManagingBranchId(null); handleCloseForm(); }}
                                     className="text-butterscotch hover:text-white flex items-center gap-2 text-sm font-bold mb-4 transition-colors"
                                 >
                                     <ArrowLeft size={16} /> Back to Branch Selection
@@ -531,7 +565,7 @@ export default function AdminProducts() {
                                 <Upload size={20} /> Import CSV
                             </button>
                             <button 
-                                onClick={() => setIsAdding(true)}
+                                onClick={handleOpenAdd}
                                 className="bg-butterscotch hover:bg-butterscotch/90 text-charcoal font-bold px-6 py-3 rounded-xl transition-colors shadow-[0_0_15px_rgba(251,189,5,0.2)] flex items-center gap-2"
                             >
                                 <Plus size={20} /> Add Product
@@ -542,12 +576,12 @@ export default function AdminProducts() {
 
                 <div className="flex-1 overflow-y-auto">
                     {isAdding ? (
-                        <div className="bg-[#1a1f2e] rounded-2xl p-8 border border-white/10 animate-fade-in-up">
+                        <div className="bg-charcoal rounded-2xl p-8 border border-white/10 animate-fade-in-up">
                         <div className="flex justify-between items-center mb-8 border-b border-white/10 pb-6">
                             <h3 className="text-2xl font-bold text-white flex items-center gap-3">
                                 <Package className="text-butterscotch" /> {editingId ? 'Edit Product' : 'New Product'}
                             </h3>
-                            <button onClick={() => { setIsAdding(false); setEditingId(null); }} className="text-gray-400 hover:text-white transition-colors">
+                            <button onClick={handleCloseForm} className="text-gray-400 hover:text-white transition-colors">
                                 <X size={24} />
                             </button>
                         </div>
@@ -732,8 +766,21 @@ export default function AdminProducts() {
                                     {newProduct.trackStock && (
                                         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pl-4 border-l-2 border-butterscotch animate-fade-in-up">
                                             <div>
-                                                <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">In Stock</label>
-                                                <input type="number" value={newProduct.inStock} onChange={e => setNewProduct({...newProduct, inStock: e.target.value})} className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch transition-colors" placeholder="Current quantity" />
+                                                <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">
+                                                    Current Stock (Read-Only)
+                                                </label>
+                                                <div className="w-full bg-black/40 border border-white/5 rounded-lg px-4 py-3 text-white flex items-center justify-between">
+                                                    <span className="font-semibold text-butterscotch text-base">
+                                                        {newProduct.hasVariants && Array.isArray(newProduct.generatedVariants) && newProduct.generatedVariants.length > 0
+                                                            ? Number(newProduct.generatedVariants.reduce((sum, v) => sum + (parseFloat(v.stock) || 0), 0)).toFixed(2)
+                                                            : (newProduct.inStock || '0.00')}
+                                                    </span>
+                                                    <span className="text-xs text-gray-400">
+                                                        {newProduct.hasVariants && Array.isArray(newProduct.generatedVariants) && newProduct.generatedVariants.length > 0
+                                                            ? 'Combined across variants'
+                                                            : 'Managed via POs & Adjustments'}
+                                                    </span>
+                                                </div>
                                             </div>
                                             <div>
                                                 <label className="block text-xs font-semibold text-gray-400 mb-2 uppercase tracking-wider">Low Stock Threshold</label>
@@ -890,7 +937,7 @@ export default function AdminProducts() {
                                 </section>
 
                                 <div className="flex justify-end gap-3 pt-6 border-t border-white/10">
-                                    <button type="button" onClick={() => setIsAdding(false)} className="bg-white/5 hover:bg-white/10 text-white font-bold px-6 py-3 rounded-xl transition-colors border border-white/10">
+                                    <button type="button" onClick={handleCloseForm} className="bg-white/5 hover:bg-white/10 text-white font-bold px-6 py-3 rounded-xl transition-colors border border-white/10">
                                         Cancel
                                     </button>
                                     <button type="submit" className="bg-butterscotch hover:bg-butterscotch/90 text-charcoal font-bold px-8 py-3 rounded-xl transition-colors shadow-[0_0_15px_rgba(251,189,5,0.2)]">
@@ -1011,7 +1058,7 @@ export default function AdminProducts() {
                 {/* Delete Modal */}
                 {deleteModal && (
                     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center animate-fade-in">
-                        <div className="bg-[#1a1f2e] border border-white/10 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-fade-in-up">
+                        <div className="bg-charcoal border border-white/10 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-fade-in-up">
                             <div className="flex items-center gap-4 mb-4 text-red-400">
                                 <div className="p-3 bg-red-500/20 rounded-full">
                                     <AlertTriangle size={24} />

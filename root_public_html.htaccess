@@ -1,0 +1,9 @@
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+
+  # Redirect root to /pos/ or /admin/
+  RewriteRule ^$ /pos/ [R=301,L]
+
+  # Proxy API requests to Node backend (if using Apache Reverse Proxy or Hostinger Node.js app)
+  # RewriteRule ^api/(.*)$ http://127.0.0.1:5000/api/$1 [P,L]
+</IfModule>

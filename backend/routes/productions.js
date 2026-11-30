@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const db = require('../db');
+const { checkAndSendLowStockAlert } = require('../services/lowStockNotifier');
 
 // Get all productions
 router.get('/', async (req, res) => {
@@ -138,6 +139,20 @@ router.post('/', async (req, res) => {
         }
 
         await conn.commit();
+        const affectedProductIds = [];
+        if (items && items.length > 0) {
+            for (let itm of items) {
+                if (itm.product_id) affectedProductIds.push(itm.product_id);
+            }
+        }
+        if (components && components.length > 0) {
+            for (let c of components) {
+                if (c.component_product_id) affectedProductIds.push(c.component_product_id);
+            }
+        }
+        if (affectedProductIds.length > 0) {
+            checkAndSendLowStockAlert(affectedProductIds, branch_id).catch(e => console.error(e));
+        }
         res.status(201).json({ id: prodId, pr_number, message: `${type} saved successfully` });
     } catch (err) {
         await conn.rollback();

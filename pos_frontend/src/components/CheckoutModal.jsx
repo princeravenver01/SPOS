@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { ArrowLeft, Plus, Minus, Trash2, Check, CreditCard, Mail, ChevronDown, Wifi, CheckCircle2, Printer, Loader2 } from 'lucide-react';
+import { ArrowLeft, Plus, Minus, Trash2, Check, CreditCard, Mail, ChevronDown, Wifi, CheckCircle2, Printer, Loader2, CloudOff } from 'lucide-react';
+import { submitOrderWithOfflineFallback } from '../utils/offlineQueue';
+import { paymentMethodValue, paymentsMatchTotal } from '../utils/posMoney';
 
 export default function CheckoutModal({ 
     isOpen, 
@@ -20,6 +22,9 @@ export default function CheckoutModal({
     const [view, setView] = useState('pay');
     const [amountTendered, setAmountTendered] = useState('');
     const [isProcessing, setIsProcessing] = useState(false);
+
+    // Payment types state (isolated per branch)
+    const [branchPaymentTypes, setBranchPaymentTypes] = useState([]);
 
     // Split state
     const [splitCount, setSplitCount] = useState(2);
@@ -42,6 +47,7 @@ export default function CheckoutModal({
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     branch_id: branchId,
+                    pos_device_id: localStorage.getItem('pos_device_id') || null,
                     is_saved_ticket: false,
                     order: {
                         id: orderId,
@@ -82,6 +88,7 @@ export default function CheckoutModal({
                         : (data.results.counter?.status === 'skipped' ? 'skipped' : 'error')
                 });
             } else {
+                if (data.error) alert(data.error);
                 setPrintingStatus({ kitchen: 'error', counter: 'error' });
             }
         } catch (e) {
@@ -89,6 +96,24 @@ export default function CheckoutModal({
             setPrintingStatus({ kitchen: 'error', counter: 'error' });
         }
     };
+
+    useEffect(() => {
+        const fetchBranchPayments = async () => {
+            try {
+                const bId = branchId || cashier?.activeBranch?.id || '';
+                const res = await fetch(`/api/payments?branch_id=${bId}`);
+                if (res.ok) {
+                    const data = await res.json();
+                    setBranchPaymentTypes(data);
+                }
+            } catch (err) {
+                console.error('Failed to load branch payment types:', err);
+            }
+        };
+        if (isOpen) {
+            fetchBranchPayments();
+        }
+    }, [isOpen, branchId, cashier]);
 
     useEffect(() => {
         if (isOpen) {
@@ -140,54 +165,79 @@ export default function CheckoutModal({
             return;
         }
         setIsProcessing(true);
+        const url = activeOpenTicket 
+            ? `/api/orders/${activeOpenTicket.id}/checkout`
+            : '/api/orders/create';
+        const payments = [{ method: paymentMethod, amount: total }];
+        const currentDevId = localStorage.getItem('pos_device_id') || null;
+        let payload = activeOpenTicket ? {
+            shift_id: currentShift?.id || null,
+            payments,
+            total_amount: total,
+            discount_id: activeDiscount?.id || null,
+            discount_name: activeDiscount?.name || null,
+            discount_amount: discountAmount || 0,
+            pos_device_id: currentDevId
+        } : {
+            user_id: cashier.id,
+            shift_id: currentShift?.id || null,
+            table_id: null,
+            customer_id: cartCustomer?.id || null,
+            dining_option_id: selectedDiningOption?.id || null,
+            items: cart,
+            total_amount: total,
+            payments,
+            discount_id: activeDiscount?.id || null,
+            discount_name: activeDiscount?.name || null,
+            discount_amount: discountAmount || 0,
+            branch_id: branchId || null,
+            pos_device_id: currentDevId
+        };
+
+        const submission = await submitOrderWithOfflineFallback({
+            url,
+            method: 'POST',
+            payload: {
+                ...payload,
+                active_open_ticket_id: activeOpenTicket?.id || null,
+                queue_action: activeOpenTicket ? 'checkout_ticket' : 'create_order'
+            }
+        });
+        const res = submission.response;
+        const data = submission.data;
+        const isOfflineSuccess = submission.offline;
+        payload = submission.payload;
+
         try {
-            const url = activeOpenTicket 
-                ? `/api/orders/${activeOpenTicket.id}/checkout`
-                : '/api/orders/create';
-            const payments = [{ method: paymentMethod, amount: total }];
-            const payload = activeOpenTicket ? {
-                shift_id: currentShift?.id || null,
-                payments,
-                total_amount: total,
-                discount_id: activeDiscount?.id || null,
-                discount_amount: discountAmount || 0
-            } : {
-                user_id: cashier.id,
-                shift_id: currentShift?.id || null,
-                table_id: null,
-                customer_id: cartCustomer?.id || null,
-                dining_option_id: selectedDiningOption?.id || null,
-                items: cart,
-                total_amount: total,
-                payments,
-                discount_id: activeDiscount?.id || null,
-                discount_amount: discountAmount || 0,
-                branch_id: branchId || null
-            };
-            const res = await fetch(url, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-            });
-            const data = await res.json();
-            if (data.success) {
-                if (currentShift && paymentMethod === 'cash') {
+            if (isOfflineSuccess || data?.success) {
+                if (currentShift) {
+                    const discount = parseFloat(discountAmount || 0);
                     setCurrentShift({
                         ...currentShift,
-                        cash_payments: parseFloat(currentShift.cash_payments || 0) + total
+                        cash_payments: parseFloat(currentShift.cash_payments || 0) + (paymentMethod === 'cash' ? total : 0),
+                        gross_sales: parseFloat(currentShift.gross_sales || 0) + total + discount,
+                        discounts: parseFloat(currentShift.discounts || 0) + discount,
+                        net_sales: parseFloat(currentShift.net_sales || 0) + total
                     });
                 }
-                const orderId = activeOpenTicket ? activeOpenTicket.id : data.orderId;
+                const orderId = activeOpenTicket ? activeOpenTicket.id : (data.orderId || 'OFFLINE-' + Date.now().toString().slice(-4));
                 setTotalPaid(amt);
                 setChangeDue(amt - total);
+                setLastCompletedOrder({
+                    orderPayload: payload,
+                    orderId,
+                    paidAmt: amt,
+                    change: amt - total,
+                    isOffline: isOfflineSuccess || !!data?.is_offline
+                });
+                setPrintingStatus({ kitchen: 'idle', counter: 'idle' });
                 setView('receipt');
-                triggerOrderPrinting(payload, orderId, amt, amt - total);
             } else {
-                alert(data.error || 'Failed to checkout');
+                alert(data?.error || 'Failed to checkout');
             }
         } catch (err) {
             console.error(err);
-            alert('An error occurred during checkout.');
+            alert('An error occurred during checkout processing.');
         } finally {
             setIsProcessing(false);
         }
@@ -202,6 +252,12 @@ export default function CheckoutModal({
 
         const allCharged = updatedSplits.every(s => s.charged);
         if (allCharged) {
+            if (!paymentsMatchTotal(updatedSplits, total)) {
+                alert(`Split payments must add up exactly to ₱${total.toFixed(2)}.`);
+                updatedSplits[splitIndex] = { ...split, charged: false };
+                setSplits(updatedSplits);
+                return;
+            }
             if (!selectedDiningOption) {
                 alert('Please select a dining option first!');
                 updatedSplits[splitIndex] = { ...split, charged: false };
@@ -214,12 +270,14 @@ export default function CheckoutModal({
                     ? `/api/orders/${activeOpenTicket.id}/checkout`
                     : '/api/orders/create';
                 const payments = updatedSplits.map(s => ({ method: s.method, amount: parseFloat(s.amount) }));
-                const payload = activeOpenTicket ? {
+                const currentDevId = localStorage.getItem('pos_device_id') || null;
+                let payload = activeOpenTicket ? {
                     shift_id: currentShift?.id || null,
                     payments,
                     total_amount: total,
                     discount_id: activeDiscount?.id || null,
-                    discount_amount: discountAmount || 0
+                    discount_amount: discountAmount || 0,
+                    pos_device_id: currentDevId
                 } : {
                     user_id: cashier.id,
                     shift_id: currentShift?.id || null,
@@ -231,37 +289,57 @@ export default function CheckoutModal({
                     payments,
                     discount_id: activeDiscount?.id || null,
                     discount_amount: discountAmount || 0,
-                    branch_id: branchId || null
+                    branch_id: branchId || null,
+                    pos_device_id: currentDevId
                 };
-                const res = await fetch(url, {
+                const submission = await submitOrderWithOfflineFallback({
+                    url,
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload)
+                    payload: {
+                        ...payload,
+                        active_open_ticket_id: activeOpenTicket?.id || null,
+                        queue_action: activeOpenTicket ? 'checkout_ticket' : 'create_order'
+                    }
                 });
-                const data = await res.json();
-                if (data.success) {
+                const res = submission.response;
+                const data = submission.data;
+                const isOfflineSuccess = submission.offline;
+                payload = submission.payload;
+
+                if (isOfflineSuccess || data?.success) {
                     const cashTotal = updatedSplits.filter(s => s.method === 'cash').reduce((sum, s) => sum + parseFloat(s.amount), 0);
-                    if (currentShift && cashTotal > 0) {
+                    if (currentShift) {
+                        const discount = parseFloat(discountAmount || 0);
                         setCurrentShift({
                             ...currentShift,
-                            cash_payments: parseFloat(currentShift.cash_payments || 0) + cashTotal
+                            cash_payments: parseFloat(currentShift.cash_payments || 0) + cashTotal,
+                            gross_sales: parseFloat(currentShift.gross_sales || 0) + total + discount,
+                            discounts: parseFloat(currentShift.discounts || 0) + discount,
+                            net_sales: parseFloat(currentShift.net_sales || 0) + total
                         });
                     }
-                    const orderId = activeOpenTicket ? activeOpenTicket.id : data.orderId;
+                    const orderId = activeOpenTicket ? activeOpenTicket.id : (data.orderId || 'OFFLINE-' + Date.now().toString().slice(-4));
                     setTotalPaid(total);
                     setChangeDue(0);
+                    setLastCompletedOrder({
+                        orderPayload: payload,
+                        orderId,
+                        paidAmt: total,
+                        change: 0,
+                        isOffline: isOfflineSuccess || !!data?.is_offline
+                    });
+                    setPrintingStatus({ kitchen: 'idle', counter: 'idle' });
                     setView('receipt');
-                    triggerOrderPrinting(payload, orderId, total, 0);
                 } else {
                     updatedSplits[splitIndex] = { ...split, charged: false };
                     setSplits(updatedSplits);
-                    alert(data.error || 'Failed to checkout');
+                    alert(data?.error || 'Failed to checkout');
                 }
             } catch (err) {
                 console.error(err);
                 updatedSplits[splitIndex] = { ...split, charged: false };
                 setSplits(updatedSplits);
-                alert('An error occurred during checkout.');
+                alert('An error occurred during checkout processing.');
             } finally {
                 setIsProcessing(false);
             }
@@ -404,16 +482,32 @@ export default function CheckoutModal({
                                 ))}
                             </div>
 
-                            {/* Online Payment */}
-                            <div className="w-full max-w-xl">
-                                <button
-                                    disabled={isProcessing}
-                                    onClick={() => handleCharge('online_payment', total)}
-                                    className="w-full glass-card !transform-none py-4 rounded-xl text-white flex items-center justify-center gap-3 font-semibold hover:!border-butterscotch/30 hover:text-butterscotch active:scale-[0.98] transition-all uppercase tracking-widest text-sm"
-                                >
-                                    <Wifi size={20} />
-                                    ONLINE PAYMENT
-                                </button>
+                            {/* Payment Method Buttons (Configured for this branch) */}
+                            <div className="w-full max-w-xl flex flex-col gap-3">
+                                {branchPaymentTypes
+                                    .filter(pt => pt.type !== 'cash')
+                                    .map(pt => (
+                                        <button
+                                            key={pt.id}
+                                            disabled={isProcessing}
+                                            onClick={() => handleCharge(paymentMethodValue(pt), total)}
+                                            className="w-full glass-card !transform-none py-4 rounded-xl text-white flex items-center justify-center gap-3 font-semibold hover:!border-butterscotch/30 hover:text-butterscotch active:scale-[0.98] transition-all uppercase tracking-widest text-sm"
+                                        >
+                                            {pt.type === 'card' ? <CreditCard size={20} /> : <Wifi size={20} />}
+                                            {pt.name}
+                                        </button>
+                                    ))
+                                }
+                                {branchPaymentTypes.filter(pt => pt.type !== 'cash').length === 0 && (
+                                    <button
+                                        disabled={isProcessing}
+                                        onClick={() => handleCharge('Online Payment', total)}
+                                        className="w-full glass-card !transform-none py-4 rounded-xl text-white flex items-center justify-center gap-3 font-semibold hover:!border-butterscotch/30 hover:text-butterscotch active:scale-[0.98] transition-all uppercase tracking-widest text-sm"
+                                    >
+                                        <Wifi size={20} />
+                                        ONLINE PAYMENT
+                                    </button>
+                                )}
                             </div>
                         </div>
                     </>
@@ -478,8 +572,18 @@ export default function CheckoutModal({
                                                 disabled={split.charged}
                                                 className="w-full bg-transparent text-white border-b border-white/15 pb-2 pt-1 appearance-none focus:outline-none focus:border-butterscotch cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed pr-6 text-sm font-medium"
                                             >
-                                                <option value="cash" className="bg-charcoal text-white">Cash</option>
-                                                <option value="online_payment" className="bg-charcoal text-white">Online Payment</option>
+                                                {branchPaymentTypes.length > 0 ? (
+                                                    branchPaymentTypes.map(pt => (
+                                                        <option key={pt.id} value={paymentMethodValue(pt)} className="bg-charcoal text-white">
+                                                            {pt.name}
+                                                        </option>
+                                                    ))
+                                                ) : (
+                                                    <>
+                                                        <option value="cash" className="bg-charcoal text-white">Cash</option>
+                                                        <option value="Online Payment" className="bg-charcoal text-white">Online Payment</option>
+                                                    </>
+                                                )}
                                             </select>
                                             <ChevronDown size={14} className="absolute right-0 top-1/2 -translate-y-1/2 text-gray-500 pointer-events-none" />
                                         </div>
@@ -524,9 +628,16 @@ export default function CheckoutModal({
                     <>
                         <div className="flex-1 flex flex-col items-center justify-center px-6 animate-fade-in-up">
                             {/* Success Icon */}
-                            <div className="w-20 h-20 rounded-full bg-butterscotch/10 flex items-center justify-center mb-8 shadow-[0_0_40px_rgba(251,189,5,0.15)]">
+                            <div className="w-20 h-20 rounded-full bg-butterscotch/10 flex items-center justify-center mb-4 shadow-[0_0_40px_rgba(251,189,5,0.15)]">
                                 <CheckCircle2 className="text-butterscotch" size={40} />
                             </div>
+
+                            {lastCompletedOrder?.isOffline && (
+                                <div className="mb-6 px-4 py-2 rounded-full bg-amber-500/20 border border-amber-500/30 text-amber-300 text-xs font-bold flex items-center gap-2">
+                                    <CloudOff size={15} />
+                                    <span>Saved to Offline Queue • Will auto-sync when online</span>
+                                </div>
+                            )}
 
                             {/* Total Paid & Change */}
                             <div className="flex items-center gap-12 mb-16">
@@ -551,43 +662,43 @@ export default function CheckoutModal({
                                     <span>58mm / RAW ESC-POS</span>
                                 </div>
                                 <div className="grid grid-cols-2 gap-3">
-                                    <div className="flex items-center justify-between bg-white/5 p-2.5 rounded-lg border border-white/5">
+                                    <div className="flex items-center justify-between bg-white/5 p-3 rounded-xl border border-white/5">
                                         <div>
-                                            <div className="text-xs font-bold text-white">Kitchen Printer</div>
-                                            <div className="text-[11px] text-gray-400">
+                                            <div className="text-xs font-bold text-white">Kitchen Ticket</div>
+                                            <div className="text-[11px] text-gray-400 mt-0.5">
                                                 {printingStatus.kitchen === 'printing' && <span className="text-amber-400 flex items-center gap-1"><Loader2 size={10} className="animate-spin" /> Printing...</span>}
-                                                {printingStatus.kitchen === 'done' && <span className="text-emerald-400">✓ Sent to Kitchen</span>}
-                                                {printingStatus.kitchen === 'skipped' && <span className="text-gray-500">None Saved (Skipped)</span>}
+                                                {printingStatus.kitchen === 'done' && <span className="text-emerald-400 font-medium">✓ Sent to Kitchen</span>}
+                                                {printingStatus.kitchen === 'skipped' && <span className="text-gray-500">None Configured</span>}
                                                 {printingStatus.kitchen === 'error' && <span className="text-red-400">Failed / Offline</span>}
-                                                {printingStatus.kitchen === 'idle' && <span>Ready</span>}
+                                                {printingStatus.kitchen === 'idle' && <span className="text-gray-400">Optional (Click to print)</span>}
                                             </div>
                                         </div>
                                         <button 
                                             onClick={() => lastCompletedOrder && triggerOrderPrinting(lastCompletedOrder.orderPayload, lastCompletedOrder.orderId, lastCompletedOrder.paidAmt, lastCompletedOrder.change)}
-                                            className="px-2 py-1 bg-white/10 hover:bg-white/20 text-gray-300 rounded text-[10px] font-bold uppercase transition-colors"
-                                            title="Reprint Kitchen Ticket"
+                                            className="px-3 py-1.5 bg-white/10 hover:bg-white/20 text-white rounded-lg text-xs font-bold uppercase transition-colors cursor-pointer"
+                                            title="Print Kitchen Ticket"
                                         >
-                                            Reprint
+                                            {printingStatus.kitchen === 'done' ? 'Reprint' : 'Print'}
                                         </button>
                                     </div>
 
-                                    <div className="flex items-center justify-between bg-white/5 p-2.5 rounded-lg border border-white/5">
+                                    <div className="flex items-center justify-between bg-white/5 p-3 rounded-xl border border-white/5">
                                         <div>
-                                            <div className="text-xs font-bold text-white">Counter Printer</div>
-                                            <div className="text-[11px] text-gray-400">
+                                            <div className="text-xs font-bold text-white">Counter Receipt</div>
+                                            <div className="text-[11px] text-gray-400 mt-0.5">
                                                 {printingStatus.counter === 'printing' && <span className="text-amber-400 flex items-center gap-1"><Loader2 size={10} className="animate-spin" /> Printing...</span>}
-                                                {printingStatus.counter === 'done' && <span className="text-emerald-400">✓ Receipt Printed</span>}
-                                                {printingStatus.counter === 'skipped' && <span className="text-gray-500">None Saved (Skipped)</span>}
+                                                {printingStatus.counter === 'done' && <span className="text-emerald-400 font-medium">✓ Receipt Printed</span>}
+                                                {printingStatus.counter === 'skipped' && <span className="text-gray-500">None Configured</span>}
                                                 {printingStatus.counter === 'error' && <span className="text-red-400">Failed / Offline</span>}
-                                                {printingStatus.counter === 'idle' && <span>Ready</span>}
+                                                {printingStatus.counter === 'idle' && <span className="text-gray-400">Optional (Click to print)</span>}
                                             </div>
                                         </div>
                                         <button 
                                             onClick={() => lastCompletedOrder && triggerOrderPrinting(lastCompletedOrder.orderPayload, lastCompletedOrder.orderId, lastCompletedOrder.paidAmt, lastCompletedOrder.change)}
-                                            className="px-2 py-1 bg-butterscotch/20 hover:bg-butterscotch/30 text-butterscotch rounded text-[10px] font-bold uppercase transition-colors"
-                                            title="Reprint Counter Receipt"
+                                            className="px-3 py-1.5 bg-butterscotch hover:bg-butterscotch/90 text-charcoal rounded-lg text-xs font-bold uppercase transition-colors cursor-pointer"
+                                            title="Print Counter Receipt"
                                         >
-                                            Reprint
+                                            {printingStatus.counter === 'done' ? 'Reprint' : 'Print'}
                                         </button>
                                     </div>
                                 </div>

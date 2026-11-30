@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
-import { ArrowLeft, History, Calendar, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, Store, User, ListFilter } from 'lucide-react';
+import { ArrowLeft, History, Calendar, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, Store, User, ListFilter, Download, FileText, Eye, X, Activity } from 'lucide-react';
 import AdminLayout from './AdminLayout';
+import { exportToCSV, printReportPDF } from '../utils/exportUtils';
 
 export default function AdminInventoryHistory() {
     const [searchParams] = useSearchParams();
@@ -13,6 +14,7 @@ export default function AdminInventoryHistory() {
     const [allEmployees, setAllEmployees] = useState([]);
     const [productDetails, setProductDetails] = useState(null);
     const [loading, setLoading] = useState(true);
+    const [selectedEvent, setSelectedEvent] = useState(null);
 
     // Filter states
     const dateRanges = ['All time', 'Today', 'Yesterday', 'Last 7 Days', 'This Month', 'Custom Range'];
@@ -179,6 +181,67 @@ export default function AdminInventoryHistory() {
         return sortDirection === 'asc' ? <ChevronUp className="inline-block text-butterscotch ml-1" size={14} /> : <ChevronDown className="inline-block text-butterscotch ml-1" size={14} />;
     };
 
+    const handleExportAll = () => {
+        const filename = `Inventory_History_${productId ? `Product_${productId}` : 'All'}`;
+        exportToCSV(filename, [
+            { label: 'Date', key: 'created_at', format: v => new Date(v).toLocaleString('en-GB') },
+            { label: 'Product Name', key: 'product_name' },
+            { label: 'Branch / Store', key: 'branch_name' },
+            { label: 'Employee', key: 'employee_name' },
+            { label: 'Reason', key: 'reason' },
+            { label: 'Adjustment', key: 'adjustment', format: v => (parseFloat(v) > 0 ? `+${v}` : v) },
+            { label: 'Stock After', key: 'stock_after' }
+        ], processedHistory || []);
+    };
+
+    const handleExportEventExcel = () => {
+        if (!selectedEvent) return;
+        const filename = `Inventory_Event_${selectedEvent.id}_${(selectedEvent.product_name || 'Item').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+        exportToCSV(filename, [
+            { label: 'Field', key: 'field' },
+            { label: 'Value', key: 'value' }
+        ], [
+            { field: 'Event ID', value: selectedEvent.id },
+            { field: 'Product Name', value: selectedEvent.product_name },
+            { field: 'Branch / Store', value: selectedEvent.branch_name },
+            { field: 'Employee', value: selectedEvent.employee_name },
+            { field: 'Timestamp', value: new Date(selectedEvent.created_at).toLocaleString('en-GB') },
+            { field: 'Reason', value: selectedEvent.reason },
+            { field: 'Adjustment Quantity', value: selectedEvent.adjustment },
+            { field: 'Stock Level After', value: selectedEvent.stock_after }
+        ]);
+    };
+
+    const handlePrintEventPDF = () => {
+        if (!selectedEvent) return;
+        printReportPDF({
+            title: `Inventory Audit Event #${selectedEvent.id}`,
+            subtitle: `Product: ${selectedEvent.product_name} | Branch: ${selectedEvent.branch_name}`,
+            metadata: [
+                { label: 'Audit ID', value: `#${selectedEvent.id}` },
+                { label: 'Product', value: selectedEvent.product_name },
+                { label: 'Branch / Store', value: selectedEvent.branch_name },
+                { label: 'Staff in Charge', value: selectedEvent.employee_name || 'System' },
+                { label: 'Audit Timestamp', value: new Date(selectedEvent.created_at).toLocaleString('en-GB') },
+                { label: 'Action / Reason', value: selectedEvent.reason }
+            ],
+            columns: [
+                { label: 'Metric', key: 'metric' },
+                { label: 'Audit Details', key: 'val', align: 'right' }
+            ],
+            rows: [
+                { metric: 'Product Name', val: selectedEvent.product_name },
+                { metric: 'Reason for Adjustment', val: selectedEvent.reason },
+                { metric: 'Quantity Shift (Delta)', val: `${parseFloat(selectedEvent.adjustment) > 0 ? `+${selectedEvent.adjustment}` : selectedEvent.adjustment} units` },
+                { metric: 'Ending Balance (Stock After)', val: `${selectedEvent.stock_after} units` }
+            ],
+            totals: [
+                { label: 'Stock Adjustment', value: `${parseFloat(selectedEvent.adjustment) > 0 ? `+${selectedEvent.adjustment}` : selectedEvent.adjustment} units`, isBold: true },
+                { label: 'Current Stock Balance', value: `${selectedEvent.stock_after} units`, isBold: true }
+            ]
+        });
+    };
+
     return (
         <AdminLayout>
             <div className="flex flex-col h-full animate-fade-in">
@@ -200,6 +263,12 @@ export default function AdminInventoryHistory() {
                             <p className="text-sm text-gray-400">Viewing history for: <span className="font-bold text-white">{productDetails.name}</span></p>
                         )}
                     </div>
+                    <button
+                        onClick={handleExportAll}
+                        className="flex items-center gap-2 px-4 py-2 bg-white/10 hover:bg-white/20 text-white rounded-xl text-xs font-semibold uppercase tracking-wider transition-colors"
+                    >
+                        <Download size={15} /> Export CSV
+                    </button>
                 </div>
 
                 <div className="bg-charcoal-light rounded-xl shadow-lg flex-1 flex flex-col overflow-hidden relative max-w-7xl mx-auto w-full border border-white/5">
@@ -341,23 +410,30 @@ export default function AdminInventoryHistory() {
                                     <th onClick={() => handleSort('stock_after')} className="px-4 py-3 font-bold text-gray-400 uppercase tracking-wider text-xs text-right cursor-pointer hover:text-white transition-colors group">
                                         Stock after <SortIcon column="stock_after" />
                                     </th>
+                                    <th className="px-4 py-3 font-bold text-gray-400 uppercase tracking-wider text-xs text-center w-20">
+                                        Action
+                                    </th>
                                 </tr>
                             </thead>
                             <tbody>
                                 {loading ? (
                                     <tr>
-                                        <td colSpan={productId ? 6 : 7} className="py-12 text-center text-gray-400">Loading history...</td>
+                                        <td colSpan={productId ? 7 : 8} className="py-12 text-center text-gray-400">Loading history...</td>
                                     </tr>
                                 ) : processedHistory.length === 0 ? (
                                     <tr>
-                                        <td colSpan={productId ? 6 : 7} className="py-16 text-center">
+                                        <td colSpan={productId ? 7 : 8} className="py-16 text-center">
                                             <History size={48} className="mx-auto text-gray-600 mb-4 opacity-50" />
                                             <p className="text-gray-400 text-lg">No inventory history found matching filters.</p>
                                         </td>
                                     </tr>
                                 ) : (
                                     processedHistory.map(item => (
-                                        <tr key={item.id} className="border-b border-white/5 hover:bg-white/5 transition-colors group">
+                                        <tr 
+                                            key={item.id} 
+                                            onClick={() => setSelectedEvent(item)}
+                                            className="border-b border-white/5 hover:bg-white/10 cursor-pointer transition-colors group"
+                                        >
                                             <td className="px-4 py-4 whitespace-nowrap text-gray-300">
                                                 {new Date(item.created_at).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute:'2-digit'})}
                                             </td>
@@ -382,6 +458,11 @@ export default function AdminInventoryHistory() {
                                             <td className="px-4 py-4 text-right font-bold text-white">
                                                 {parseFloat(item.stock_after)}
                                             </td>
+                                            <td className="px-4 py-4 text-center">
+                                                <span className="inline-flex items-center gap-1 px-2 py-1 rounded bg-butterscotch/10 text-butterscotch text-xs font-medium group-hover:bg-butterscotch group-hover:text-black transition-colors">
+                                                    <Eye size={12} /> View
+                                                </span>
+                                            </td>
                                         </tr>
                                     ))
                                 )}
@@ -389,6 +470,104 @@ export default function AdminInventoryHistory() {
                         </table>
                     </div>
                 </div>
+
+                {/* Audit Event Detail Modal */}
+                {selectedEvent && (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+                        <div className="bg-[#18191c] border border-white/10 rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+                            {/* Modal Header */}
+                            <div className="p-6 border-b border-white/10 flex items-center justify-between bg-white/[0.02]">
+                                <div className="flex items-center gap-3">
+                                    <div className="p-3 bg-butterscotch/10 text-butterscotch rounded-xl">
+                                        <Activity size={24} />
+                                    </div>
+                                    <div>
+                                        <h3 className="text-xl font-bold text-white">Stock Audit #{selectedEvent.id}</h3>
+                                        <p className="text-xs text-gray-400 mt-0.5">{selectedEvent.product_name} • {selectedEvent.branch_name}</p>
+                                    </div>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <button 
+                                        onClick={handleExportEventExcel}
+                                        className="flex items-center gap-1.5 px-3 py-1.5 bg-[#107c41]/20 hover:bg-[#107c41]/30 border border-[#107c41]/40 text-[#2dd4bf] rounded-lg text-xs font-medium transition-colors"
+                                        title="Export Excel"
+                                    >
+                                        <Download size={14} /> Excel
+                                    </button>
+                                    <button 
+                                        onClick={handlePrintEventPDF}
+                                        className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 rounded-lg text-xs font-medium transition-colors"
+                                        title="Download PDF"
+                                    >
+                                        <FileText size={14} /> PDF
+                                    </button>
+                                    <button 
+                                        onClick={() => setSelectedEvent(null)}
+                                        className="p-1.5 text-gray-400 hover:text-white rounded-lg hover:bg-white/10 transition-colors ml-2"
+                                    >
+                                        <X size={20} />
+                                    </button>
+                                </div>
+                            </div>
+
+                            {/* Modal Body */}
+                            <div className="p-6 overflow-y-auto space-y-6">
+                                <div className="grid grid-cols-2 gap-4">
+                                    <div className="bg-white/5 border border-white/5 rounded-xl p-4">
+                                        <div className="text-xs text-gray-400">Timestamp</div>
+                                        <div className="text-sm font-semibold text-white mt-1">
+                                            {new Date(selectedEvent.created_at).toLocaleString('en-GB')}
+                                        </div>
+                                    </div>
+                                    <div className="bg-white/5 border border-white/5 rounded-xl p-4">
+                                        <div className="text-xs text-gray-400">Staff Responsible</div>
+                                        <div className="text-sm font-semibold text-white mt-1">
+                                            {selectedEvent.employee_name || 'System Auto'}
+                                        </div>
+                                    </div>
+                                    <div className="bg-white/5 border border-white/5 rounded-xl p-4">
+                                        <div className="text-xs text-gray-400">Stock Adjustment (Delta)</div>
+                                        <div className={`text-xl font-bold mt-1 ${parseFloat(selectedEvent.adjustment) > 0 ? 'text-green-400' : 'text-rose-400'}`}>
+                                            {parseFloat(selectedEvent.adjustment) > 0 ? `+${selectedEvent.adjustment}` : selectedEvent.adjustment} units
+                                        </div>
+                                    </div>
+                                    <div className="bg-white/5 border border-white/5 rounded-xl p-4">
+                                        <div className="text-xs text-gray-400">Ending Balance (Stock After)</div>
+                                        <div className="text-xl font-bold text-butterscotch mt-1">
+                                            {selectedEvent.stock_after} units
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="bg-black/30 rounded-xl p-5 border border-white/5 space-y-3">
+                                    <h4 className="text-xs font-semibold uppercase tracking-wider text-gray-400">Audit Details</h4>
+                                    <div className="flex justify-between py-1.5 border-b border-white/5 text-sm">
+                                        <span className="text-gray-400">Item:</span>
+                                        <span className="text-white font-medium">{selectedEvent.product_name}</span>
+                                    </div>
+                                    <div className="flex justify-between py-1.5 border-b border-white/5 text-sm">
+                                        <span className="text-gray-400">Store / Branch:</span>
+                                        <span className="text-white font-medium">{selectedEvent.branch_name}</span>
+                                    </div>
+                                    <div className="flex justify-between py-1.5 border-b border-white/5 text-sm">
+                                        <span className="text-gray-400">Movement Reason:</span>
+                                        <span className="text-butterscotch font-medium">{selectedEvent.reason}</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Modal Footer */}
+                            <div className="p-4 border-t border-white/10 flex justify-end gap-3 bg-white/[0.02]">
+                                <button
+                                    onClick={() => setSelectedEvent(null)}
+                                    className="px-4 py-2 bg-white/10 hover:bg-white/20 text-white rounded-lg text-sm font-medium transition-colors"
+                                >
+                                    Close
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                )}
             </div>
         </AdminLayout>
     );

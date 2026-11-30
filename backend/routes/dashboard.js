@@ -1,6 +1,9 @@
 const express = require('express');
 const router = express.Router();
 const db = require('../db');
+const { branchPerformanceQuery } = require('../lib/dashboardQueries');
+const { finalizedOrdersWhere } = require('../lib/reportOrders');
+const { manilaDateSql } = require('../lib/reportFilters');
 
 // GET /api/dashboard/summary
 router.get('/summary', async (req, res) => {
@@ -9,7 +12,7 @@ router.get('/summary', async (req, res) => {
         let connection = await db.getConnection();
 
         try {
-            let whereClause = "WHERE 1=1";
+            let whereClause = finalizedOrdersWhere('o');
             let params = [];
 
             if (branchId && branchId !== 'all') {
@@ -19,7 +22,7 @@ router.get('/summary', async (req, res) => {
             if (date) {
                 // If date is provided, filter by it. Else default to today? Or all time? Let's do today if date is 'today', else all if null
                 if (date === 'today') {
-                    whereClause += " AND DATE(o.created_at) = CURDATE()";
+                    whereClause += ` AND ${manilaDateSql('o.created_at')} = DATE(CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', '+08:00'))`;
                 }
             }
 
@@ -64,7 +67,7 @@ router.get('/recent-transactions', async (req, res) => {
         let connection = await db.getConnection();
 
         try {
-            let whereClause = "WHERE 1=1";
+            let whereClause = finalizedOrdersWhere('o');
             let params = [];
 
             if (branchId && branchId !== 'all') {
@@ -112,7 +115,7 @@ router.get('/top-items', async (req, res) => {
         let connection = await db.getConnection();
 
         try {
-            let whereClause = "WHERE 1=1";
+            let whereClause = finalizedOrdersWhere('o');
             let params = [];
 
             if (branchId && branchId !== 'all') {
@@ -159,43 +162,7 @@ router.get('/branch-performance', async (req, res) => {
         let connection = await db.getConnection();
 
         try {
-            // Get global products count and low stock count
-            const [productsRes] = await connection.execute(`
-                SELECT 
-                    COUNT(*) as total_products,
-                    SUM(CASE WHEN track_stock = 1 AND in_stock <= low_stock THEN 1 ELSE 0 END) as low_stock_alerts
-                FROM products
-            `);
-            const totalProducts = productsRes[0].total_products || 0;
-            const lowStockAlerts = productsRes[0].low_stock_alerts || 0;
-
-            const query = `
-                SELECT 
-                    b.id as branch_id,
-                    b.name as branch_name,
-                    IFNULL(order_totals.transactions_today, 0) as transactions_today,
-                    IFNULL(order_totals.gross_sales_today, 0) as gross_sales_today,
-                    IFNULL(item_totals.items_sold_today, 0) as items_sold_today
-                FROM branches b
-                LEFT JOIN (
-                    SELECT branch_id,
-                           COUNT(*) as transactions_today,
-                           SUM(gross_amount) as gross_sales_today
-                    FROM orders
-                    WHERE DATE(created_at) = CURDATE()
-                    GROUP BY branch_id
-                ) order_totals ON order_totals.branch_id = b.id
-                LEFT JOIN (
-                    SELECT o.branch_id, SUM(oi.quantity) as items_sold_today
-                    FROM orders o
-                    JOIN order_items oi ON oi.order_id = o.id
-                    WHERE DATE(o.created_at) = CURDATE()
-                    GROUP BY o.branch_id
-                ) item_totals ON item_totals.branch_id = b.id
-                ORDER BY b.id ASC
-            `;
-
-            const [performance] = await connection.execute(query);
+            const [performance] = await connection.execute(branchPerformanceQuery());
 
             res.json({
                 success: true,
@@ -205,8 +172,8 @@ router.get('/branch-performance', async (req, res) => {
                     transactionsToday: p.transactions_today,
                     grossSalesToday: parseFloat(p.gross_sales_today) || 0,
                     itemsSoldToday: p.items_sold_today,
-                    totalProducts: totalProducts,
-                    lowStockAlerts: lowStockAlerts
+                    totalProducts: Number(p.total_products) || 0,
+                    lowStockAlerts: Number(p.low_stock_alerts) || 0
                 }))
             });
 

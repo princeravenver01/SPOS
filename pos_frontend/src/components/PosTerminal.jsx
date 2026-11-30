@@ -25,7 +25,10 @@ import {
     Minus,
     Plus,
     LayoutGrid,
-    ChevronRight
+    ChevronRight,
+    AlertCircle,
+    Wifi,
+    WifiOff
 } from 'lucide-react';
 import ShiftManagement from './ShiftManagement';
 import ItemsGrid from './ItemsGrid';
@@ -35,36 +38,76 @@ import CustomerSelectionModal from './CustomerSelectionModal';
 import CheckoutModal from './CheckoutModal';
 import PosReceiptsView from './PosReceiptsView';
 import TableSelectorModal from './TableSelectorModal';
+import POSSettings from './POSSettings';
+import SwipeableCartItem from './SwipeableCartItem';
+import TicketSavePrintModal from './TicketSavePrintModal';
+import ProductOptionsModal from './ProductOptionsModal';
 import TicketNamePromptModal from './TicketNamePromptModal';
+import PosItemsView from './PosItemsView';
+import PullToRefresh from './PullToRefresh';
 import { useAuth } from '../context/AuthContext';
+import { syncOfflineOrders, submitOrderWithOfflineFallback, getOfflineOrders, startOfflineSyncTimer } from '../utils/offlineQueue';
+import { normalizeTax, readJsonArray } from '../utils/apiData';
+import { calculatePosMoney, hydrateSavedDiscount, validateCartStock } from '../utils/posMoney';
+import { resolveOccupiedTableAction, canExecuteMoveOrMerge } from '../utils/tableFlow';
+import { hydrateReturnedOrderItems, resolvePersistentOrderItemId, withExpectedOrderVersion } from '../utils/kdsAndSaving';
+import { clearCashierDraft, readCashierDraft, writeCashierDraft } from '../utils/draftSession';
 
 export default function PosTerminal() {
+    const { cashier, logout } = useAuth();
+
+    // --- Navigation & View State ---
     const [isSidebarOpen, setIsSidebarOpen] = useState(false);
     const [isShiftOpen, setIsShiftOpen] = useState(false);
     const [currentShift, setCurrentShift] = useState(null);
-    const [currentView, setCurrentView] = useState('Sales'); // 'Sales' or 'Shift'
+    const [currentView, setCurrentViewState] = useState(() => {
+        return window.history.state?.view || 'Sales';
+    });
+
+    // --- Modal & Table State ---
+    const [isSaving, setIsSaving] = useState(false);
+    const [voidAuthModal, setVoidAuthModal] = useState({ open: false, ticketId: null, reason: '', manager_pin: '', error: '' });
     const [isTableSelectorModalOpen, setIsTableSelectorModalOpen] = useState(false);
+
+    // Automatic short-poll catalog refresh every 30s so price/availability updates reach open POS
+    useEffect(() => {
+        if (!cashier?.activeBranch?.id) return;
+        const timer = setInterval(() => {
+            setCatalogRefreshKey(k => k + 1);
+        }, 30000);
+        return () => clearInterval(timer);
+    }, [cashier?.activeBranch?.id]);
     const [allTables, setAllTables] = useState([]);
     const [ticketNamePrompt, setTicketNamePrompt] = useState(null);
-    const { cashier, logout } = useAuth();
+    const [ticketSavePrintModal, setTicketSavePrintModal] = useState({
+        isOpen: false,
+        ticketDetails: null,
+        initialStatus: { kitchen: 'printing', counter: 'printing', kitchenError: '', counterError: '' }
+    });
 
-    // --- Cart & Tax & Dining State ---
-    const [cart, setCart] = useState([]);
+    // --- Cart & Tax & Dining State (with auto-draft recovery) ---
+    const [cart, setCart] = useState(() => {
+        return readCashierDraft(sessionStorage, cashier?.id, 'cart', []);
+    });
     const [taxes, setTaxes] = useState([]);
     const [diningOptions, setDiningOptions] = useState([]);
     const [selectedDiningOption, setSelectedDiningOption] = useState(null);
     const [isDiningDropdownOpen, setIsDiningDropdownOpen] = useState(false);
-    const [activeDiscount, setActiveDiscount] = useState(null);
-    const [cartCustomer, setCartCustomer] = useState(null);
+    const [activeDiscount, setActiveDiscount] = useState(() => {
+        return readCashierDraft(sessionStorage, cashier?.id, 'discount', null);
+    });
+    const [cartCustomer, setCartCustomer] = useState(() => {
+        return readCashierDraft(sessionStorage, cashier?.id, 'customer', null);
+    });
     const [isCustomerModalOpen, setIsCustomerModalOpen] = useState(false);
-    
+
     // --- Open Tickets State ---
     const [activeOpenTicket, setActiveOpenTicket] = useState(null);
     const [isSaveTicketModalOpen, setIsSaveTicketModalOpen] = useState(false);
     const [isOpenTicketsModalOpen, setIsOpenTicketsModalOpen] = useState(false);
     const [openTicketsConfig, setOpenTicketsConfig] = useState(null);
     const [openTicketsList, setOpenTicketsList] = useState([]);
-    
+
     // --- Split & Ticket Actions ---
     const [isTicketDropdownOpen, setIsTicketDropdownOpen] = useState(false);
     const [isSplitTicketModalOpen, setIsSplitTicketModalOpen] = useState(false);
@@ -73,6 +116,12 @@ export default function PosTerminal() {
     const [editTicketName, setEditTicketName] = useState('');
     const [editingCartItem, setEditingCartItem] = useState(null); // { ...item, tempQty, tempComment }
     const [isMobileCartOpen, setIsMobileCartOpen] = useState(false);
+    const [selectedProductForOptions, setSelectedProductForOptions] = useState(null);
+    const [availableDiscounts, setAvailableDiscounts] = useState([]);
+    const [editingCustomItem, setEditingCustomItem] = useState(null); // { product, item }
+    const [customTicketName, setCustomTicketName] = useState('');
+    const [savePrintPrompt, setSavePrintPrompt] = useState(false);
+    const [nameCheck, setNameCheck] = useState({ checking: false, exists: false });
 
     // --- POS Pages & Setup Mode ---
     const [posPages, setPosPages] = useState([]);
@@ -88,6 +137,14 @@ export default function PosTerminal() {
     const [amountTendered, setAmountTendered] = useState('');
     const [isProcessingCheckout, setIsProcessingCheckout] = useState(false);
     const [toastMessage, setToastMessage] = useState('');
+    const [posHomeLayout, setPosHomeLayout] = useState(localStorage.getItem('pos_home_layout') || 'grid');
+    const [isConfirmReloadOpen, setIsConfirmReloadOpen] = useState(false);
+    const [isOnline, setIsOnline] = useState(navigator.onLine);
+    const [offlinePendingCount, setOfflinePendingCount] = useState(0);
+    const [isSyncingOffline, setIsSyncingOffline] = useState(false);
+    const [loadErrors, setLoadErrors] = useState([]);
+    const [catalogRefreshKey, setCatalogRefreshKey] = useState(0);
+    const [catalogProducts, setCatalogProducts] = useState([]);
 
     // --- Advanced Open Tickets ---
     const [sortConfig, setSortConfig] = useState({ key: 'created_at', direction: 'desc' });
@@ -95,6 +152,55 @@ export default function PosTerminal() {
     const [isMoveModalOpen, setIsMoveModalOpen] = useState(false);
     const [isAssignModalOpen, setIsAssignModalOpen] = useState(false);
     const [employeesList, setEmployeesList] = useState([]);
+    const [deviceInfo, setDeviceInfo] = useState(null);
+
+    // --- Helper Callbacks ---
+    const setCurrentView = (view) => {
+        if (view === currentView) return;
+        window.history.pushState({ view }, '', window.location.pathname);
+        setCurrentViewState(view);
+    };
+
+    const showToast = (msg) => {
+        setToastMessage(msg);
+        setTimeout(() => setToastMessage(''), 3000);
+    };
+
+    const fetchOpenTicketsData = async () => {
+        try {
+            const res = await fetch(`/api/orders/open?branch_id=${cashier?.activeBranch?.id || ''}`);
+            setOpenTicketsList(await readJsonArray(res, 'Open tickets'));
+            setLoadErrors(previous => previous.filter(item => item !== 'open tickets'));
+        } catch (err) {
+            console.error('Failed to fetch open tickets:', err);
+            setLoadErrors(previous => previous.includes('open tickets') ? previous : [...previous, 'open tickets']);
+        }
+    };
+
+    const handleManualSync = async () => {
+        setCatalogRefreshKey(key => key + 1);
+        await fetchOpenTicketsData();
+        showToast('Catalog and tickets synced');
+    };
+
+    // Refresh pending offline queue count
+    const refreshOfflineCount = async () => {
+        try {
+            const list = await getOfflineOrders();
+            setOfflinePendingCount(list.length);
+        } catch {}
+    };
+
+    const handleSort = (key) => {
+        let direction = 'asc';
+        if (sortConfig.key === key && sortConfig.direction === 'asc') direction = 'desc';
+        setSortConfig({ key, direction });
+    };
+
+    const toggleTicketSelection = (id, e) => {
+        e.stopPropagation();
+        setSelectedTicketIds(prev => prev.includes(id) ? prev.filter(tId => tId !== id) : [...prev, id]);
+    };
 
     const sortedOpenTickets = [...openTicketsList].sort((a, b) => {
         if (!sortConfig.key) return 0;
@@ -109,54 +215,132 @@ export default function PosTerminal() {
         return 0;
     });
 
-    const handleSort = (key) => {
-        let direction = 'asc';
-        if (sortConfig.key === key && sortConfig.direction === 'asc') direction = 'desc';
-        setSortConfig({ key, direction });
-    };
+    // --- Effects ---
+    useEffect(() => {
+        // Ensure initial state has view
+        if (!window.history.state || !window.history.state.view) {
+            window.history.replaceState({ view: 'Sales' }, '', window.location.pathname);
+        }
 
-    const toggleTicketSelection = (id, e) => {
-        e.stopPropagation();
-        setSelectedTicketIds(prev => prev.includes(id) ? prev.filter(tId => tId !== id) : [...prev, id]);
-    };
-    
-    const fetchOpenTicketsData = async () => {
+        const handlePopState = (e) => {
+            const targetView = e.state?.view || 'Sales';
+            setCurrentViewState(targetView);
+            setIsSidebarOpen(false);
+        };
+
+        window.addEventListener('popstate', handlePopState);
+        return () => window.removeEventListener('popstate', handlePopState);
+    }, []);
+
+    useEffect(() => {
+        const handleLayoutChange = () => setPosHomeLayout(localStorage.getItem('pos_home_layout') || 'grid');
+        window.addEventListener('pos_home_layout_changed', handleLayoutChange);
+        return () => window.removeEventListener('pos_home_layout_changed', handleLayoutChange);
+    }, []);
+
+    // Auto-save active unsaved ticket to per-tab, per-cashier sessionStorage
+    useEffect(() => {
         try {
-            const res = await fetch(`/api/orders/open?branch_id=${cashier?.activeBranch?.id || ''}`);
-            if (res.ok) setOpenTicketsList(await res.json());
-        } catch (err) { console.error(err); }
-    };
+            if (!activeOpenTicket) writeCashierDraft(sessionStorage, cashier?.id, 'cart', cart);
+        } catch {}
+    }, [cart, activeOpenTicket, cashier?.id]);
 
-    const showToast = (msg) => {
-        setToastMessage(msg);
-        setTimeout(() => setToastMessage(''), 3000);
-    };
+    useEffect(() => {
+        try {
+            writeCashierDraft(sessionStorage, cashier?.id, 'discount', activeDiscount);
+        } catch {}
+    }, [activeDiscount, cashier?.id]);
+
+    useEffect(() => {
+        try {
+            writeCashierDraft(sessionStorage, cashier?.id, 'customer', cartCustomer);
+        } catch {}
+    }, [cartCustomer, cashier?.id]);
+
+    // Browser-level reload protection when cart has items
+    useEffect(() => {
+        const handleBeforeUnload = (e) => {
+            if (cart.length > 0) {
+                e.preventDefault();
+                e.returnValue = '';
+            }
+        };
+
+        window.addEventListener('beforeunload', handleBeforeUnload);
+        return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+    }, [cart]);
+
+    // Auto-sync offline orders when network returns or queue changes
+    useEffect(() => {
+        refreshOfflineCount();
+
+        const handleOnline = async () => {
+            setIsOnline(true);
+            setIsSyncingOffline(true);
+            try {
+                const res = await syncOfflineOrders();
+                if (res.synced > 0) {
+                    showToast(`Synced ${res.synced} offline order(s)`);
+                    fetchOpenTicketsData();
+                }
+            } finally {
+                setIsSyncingOffline(false);
+                refreshOfflineCount();
+            }
+        };
+
+        const handleOffline = () => {
+            setIsOnline(false);
+            showToast('Operating in Offline Mode');
+        };
+
+        const handleQueueChange = () => {
+            refreshOfflineCount();
+        };
+
+        window.addEventListener('online', handleOnline);
+        window.addEventListener('offline', handleOffline);
+        window.addEventListener('silingan_offline_queue_changed', handleQueueChange);
+        const stopSyncTimer = startOfflineSyncTimer(15000);
+
+        // Initial sync if online and has pending queue
+        if (navigator.onLine) {
+            handleOnline();
+        }
+
+        return () => {
+            window.removeEventListener('online', handleOnline);
+            window.removeEventListener('offline', handleOffline);
+            window.removeEventListener('silingan_offline_queue_changed', handleQueueChange);
+            stopSyncTimer();
+        };
+    }, []);
+
+    // Intercept keyboard reloads (F5, Ctrl+R, Command+R) and show modern dialog if ticket has unsaved items
+    useEffect(() => {
+        const handleKeyDown = (e) => {
+            if ((e.key === 'F5') || ((e.ctrlKey || e.metaKey) && (e.key === 'r' || e.key === 'R'))) {
+                if (cart.length > 0 && !activeOpenTicket) {
+                    e.preventDefault();
+                    setIsConfirmReloadOpen(true);
+                }
+            }
+        };
+
+        window.addEventListener('keydown', handleKeyDown);
+        return () => {
+            window.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [cart, activeOpenTicket]);
+    
+
 
     const subtotal = cart.reduce((sum, item) => sum + (item.price * item.quantity), 0);
-    
-    let addedTax = 0;
-    let includedTax = 0;
-    taxes.forEach(t => {
-        const rate = parseFloat(t.rate) / 100;
-        if (t.calculation_type === 'added') {
-            addedTax += subtotal * rate;
-        } else if (t.calculation_type === 'included') {
-            includedTax += subtotal - (subtotal / (1 + rate));
-        }
-    });
-
-    const displayTax = addedTax + includedTax;
-    
-    let discountAmount = 0;
-    if (activeDiscount) {
-        if (activeDiscount.discount_type === 'percentage') {
-            discountAmount = subtotal * (parseFloat(activeDiscount.value) / 100);
-        } else {
-            discountAmount = parseFloat(activeDiscount.value);
-        }
-    }
-    
-    const total = subtotal - discountAmount + addedTax;
+    const {
+        displayTax,
+        discountAmount,
+        total
+    } = calculatePosMoney({ subtotal, discount: activeDiscount, taxes });
 
     const applyDiscount = (discount) => {
         setActiveDiscount(discount);
@@ -164,35 +348,147 @@ export default function PosTerminal() {
     };
 
     const addToCart = (product) => {
+        // Direct synchronous check for variants or modifiers on the product object
+        const hasVariants = Boolean(product.hasVariants && Array.isArray(product.generatedVariants) && product.generatedVariants.length > 0);
+        const hasModifiers = Boolean(Array.isArray(product.modifiers) && product.modifiers.length > 0);
+
+        if (hasVariants || hasModifiers) {
+            setSelectedProductForOptions(product);
+            return;
+        }
+
+        const prodId = product.id || product.reference_id;
         const stock = parseFloat(product.in_stock || 0);
-        
+
         setCart(prevCart => {
-            const existingItem = prevCart.find(item => item.id === product.id);
-            const currentQty = existingItem ? existingItem.quantity : 0;
-            
-            if (currentQty >= stock) {
-                showToast(`${product.name} is out of stock (${Math.floor(stock)} available)`);
+            const existingIndex = prevCart.findIndex(item => {
+                const itemId = item.id || item.cartItemId;
+                return String(itemId) === String(prodId) && !item.variant_id && (!item.selected_modifiers || item.selected_modifiers.length === 0);
+            });
+
+            if (existingIndex > -1) {
+                const existingItem = prevCart[existingIndex];
+                if (stock > 0 && existingItem.quantity >= stock) {
+                    showToast(`${product.name} reached available stock limit (${Math.floor(stock)})`);
+                    return prevCart;
+                }
+                const updated = [...prevCart];
+                updated[existingIndex] = {
+                    ...existingItem,
+                    quantity: existingItem.quantity + 1
+                };
+                return updated;
+            }
+
+            if (stock > 0 && stock < 1) {
+                showToast(`${product.name} is out of stock`);
                 return prevCart;
             }
-            
-            if (existingItem) {
-                return prevCart.map(item => 
-                    item.id === product.id 
-                        ? { ...item, quantity: item.quantity + 1 } 
-                        : item
-                );
-            }
-            return [...prevCart, { ...product, quantity: 1, price: parseFloat(product.price), in_stock: stock }];
+
+            return [...prevCart, { 
+                ...product, 
+                id: prodId,
+                cartItemId: String(prodId), 
+                quantity: 1, 
+                price: parseFloat(product.price || 0), 
+                in_stock: stock 
+            }];
         });
+        showToast(`Added ${product.name} to ticket`);
     };
+
+    const handleAddCustomizedItem = (customizedItem) => {
+        setCart(prevCart => {
+            // If item has applied discounts from modal, apply them or track them
+            if (customizedItem.applied_discounts && customizedItem.applied_discounts.length > 0) {
+                // If there's an active discount not yet set, activate the first selected one
+                if (!activeDiscount) {
+                    setActiveDiscount(customizedItem.applied_discounts[0]);
+                }
+            }
+            return [...prevCart, customizedItem];
+        });
+        showToast(`Added ${customizedItem.name} to ticket`);
+    };
+
+    // Open the proper editor for a ticket line: options modal for variants/modifiers, simple modal otherwise
+    const handleEditCartItem = async (item) => {
+        const isCustomized = Boolean(item.variant_id || (Array.isArray(item.selected_modifiers) && item.selected_modifiers.length > 0));
+        if (isCustomized) {
+            let freshProduct = null;
+            try {
+                const res = await fetch(`/api/products?branch_id=${cashier?.activeBranch?.id || ''}`);
+                const list = await readJsonArray(res, 'Products');
+                freshProduct = list.find(p => p.id === item.id) || null;
+            } catch (e) { console.error(e); }
+            if (freshProduct) {
+                setEditingCustomItem({ product: freshProduct, item });
+                return;
+            }
+        }
+        setEditingCartItem({ ...item, tempQty: item.quantity, tempComment: item.comment || '' });
+    };
+
+    const handleReplaceCustomizedItem = (updated) => {
+        setCart(prev => prev.map(ci => (ci.cartItemId || ci.id) === (updated.cartItemId) ? { ...ci, ...updated, in_stock: ci.in_stock } : ci));
+        showToast(`Updated ${updated.name}`);
+    };
+
+    // Save click: already-saved tickets are updated directly without re-asking for a name
+    const handleSaveClick = () => {
+        fetchOpenTicketsData();
+        if (activeOpenTicket) {
+            setSavePrintPrompt(true);
+        } else {
+            setCustomTicketName('');
+            setNameCheck({ checking: false, exists: false });
+            setIsSaveTicketModalOpen(true);
+        }
+    };
+
+    // Real-time duplicate ticket name check (per POS device + branch)
+    useEffect(() => {
+        const name = customTicketName.trim();
+        if (!isSaveTicketModalOpen || !name) {
+            setNameCheck({ checking: false, exists: false });
+            return;
+        }
+        setNameCheck(prev => ({ ...prev, checking: true }));
+        const handle = setTimeout(async () => {
+            try {
+                const qs = new URLSearchParams({
+                    branch_id: cashier?.activeBranch?.id || '',
+                    pos_device_id: localStorage.getItem('pos_device_id') || '',
+                    name,
+                    exclude_id: activeOpenTicket?.id || ''
+                });
+                const res = await fetch(`/api/orders/check-name?${qs.toString()}`);
+                const data = await res.json();
+                setNameCheck({ checking: false, exists: !!data.exists });
+            } catch (e) {
+                setNameCheck({ checking: false, exists: false });
+            }
+        }, 250);
+        return () => clearTimeout(handle);
+    }, [customTicketName, isSaveTicketModalOpen]);
+
+    // Normalize items loaded from a saved ticket so they behave like freshly added cart lines
+    const hydrateTicketItems = (items) => (items || []).map((item, idx) => {
+        const isCustomized = Boolean(item.variant_id || (item.selected_modifiers && item.selected_modifiers.length > 0));
+        return {
+            ...item,
+            ...(isCustomized ? { cartItemId: `${item.id}-${item.variant_id || 'novar'}-${(item.selected_modifiers || []).map(m => m.id).sort().join('-')}-${idx}` } : {}),
+            in_stock: 999
+        };
+    });
 
     const updateQuantity = (id, delta) => {
         setCart(prevCart => {
             return prevCart.map(item => {
-                if (item.id === id) {
+                if ((item.cartItemId || item.id) === id) {
                     const newQty = item.quantity + delta;
                     if (newQty <= 0) return item;
-                    if (newQty > parseFloat(item.in_stock || 0)) {
+                    if (item.in_stock && newQty > parseFloat(item.in_stock || 0)) {
                         showToast(`Only ${Math.floor(item.in_stock || 0)} in stock`);
                         return item;
                     }
@@ -204,15 +500,36 @@ export default function PosTerminal() {
     };
 
     const removeFromCart = (id) => {
-        setCart(prevCart => prevCart.filter(item => item.id !== id));
+        if (activeOpenTicket) {
+            const targetItem = cart.find(item => (item.cartItemId || item.id) === id);
+            setVoidAuthModal({
+                open: true,
+                mode: 'item',
+                ticketId: activeOpenTicket.id,
+                itemId: resolvePersistentOrderItemId(targetItem, id),
+                cartItemId: id,
+                itemAmount: Number(targetItem?.price || 0) * Number(targetItem?.quantity || 1),
+                reason: '',
+                manager_pin: '',
+                error: ''
+            });
+            return;
+        }
+        setCart(prevCart => prevCart.filter(item => (item.cartItemId || item.id) !== id));
     };
 
+    const [confirmClearCart, setConfirmClearCart] = useState(false);
     const clearCart = () => {
-        if (window.confirm('Clear cart?')) {
-            setCart([]);
-            setCartCustomer(null);
-            setActiveDiscount(null);
+        if (!confirmClearCart) {
+            setConfirmClearCart(true);
+            setTimeout(() => setConfirmClearCart(false), 3000);
+            return;
         }
+        setConfirmClearCart(false);
+        setCart([]);
+        setCartCustomer(null);
+        setActiveDiscount(null);
+        clearCashierDraft(sessionStorage, cashier?.id);
     };
 
     const handleCheckoutComplete = () => {
@@ -222,19 +539,28 @@ export default function PosTerminal() {
         setActiveOpenTicket(null);
         setIsCheckoutModalOpen(false);
         setActiveDiscount(null);
+        clearCashierDraft(sessionStorage, cashier?.id);
         fetchOpenTicketsData();
         showToast('Transaction Complete!');
     };
 
-    const handleSaveTicket = async (ticketName, tableId = null, pax = 1) => {
+    const handleSaveTicket = async (ticketName, tableId = null, pax = 1, shouldPrint = true) => {
+        if (isSaving) return;
         if (!selectedDiningOption) {
             alert('Please select a dining option first!');
             return;
         }
+        const stockErrors = validateCartStock(cart, catalogProducts);
+        if (stockErrors.length > 0) {
+            const first = stockErrors[0];
+            showToast(`Insufficient stock for ${first.name} (requested ${first.requested}, available ${first.available})`, 'error');
+            return;
+        }
         
+        setIsSaving(true);
         setIsProcessingCheckout(true);
         try {
-            const payload = {
+            let payload = {
                 user_id: cashier.id,
                 shift_id: currentShift?.id || null,
                 customer_id: cartCustomer?.id || null,
@@ -245,27 +571,33 @@ export default function PosTerminal() {
                 total_amount: total,
                 status: 'open',
                 discount_id: activeDiscount ? activeDiscount.id : null,
+                discount_name: activeDiscount?.name || null,
                 discount_amount: discountAmount,
                 branch_id: cashier?.activeBranch?.id || null,
+                pos_device_id: localStorage.getItem('pos_device_id') || null,
                 pax: pax || 1
             };
+            if (activeOpenTicket) payload = withExpectedOrderVersion(payload, activeOpenTicket);
 
-            let res;
-            if (activeOpenTicket) {
-                res = await fetch(`/api/orders/${activeOpenTicket.id}`, {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload)
-                });
-            } else {
-                res = await fetch('/api/orders/create', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload)
-                });
+            const submission = await submitOrderWithOfflineFallback({
+                url: activeOpenTicket ? `/api/orders/${activeOpenTicket.id}` : '/api/orders/create',
+                method: activeOpenTicket ? 'PUT' : 'POST',
+                payload: {
+                    ...payload,
+                    active_open_ticket_id: activeOpenTicket?.id || null,
+                    queue_action: activeOpenTicket ? 'update_ticket' : 'create_order'
+                }
+            });
+            const res = submission.response;
+            const data = submission.data;
+            const isOfflineSaved = submission.offline;
+            payload = submission.payload;
+            if (res?.status === 409) {
+                    alert(data.error || 'Ticket name already in use on this POS device.');
+                    return;
             }
-            const data = await res.json();
-            if (data.success || res.ok) {
+
+            if (isOfflineSaved || data?.success || res?.ok) {
                 const savedOrderId = data.orderId || activeOpenTicket?.id;
                 
                 // Lookup table name for ticket if tableId is present
@@ -275,51 +607,129 @@ export default function PosTerminal() {
                     resolvedTableName = matchedTable ? (matchedTable.combinedName || matchedTable.name) : `Table #${tableId}`;
                 }
 
-                // Automatically print ticket for Kitchen and Counter via intelligent Auto-Route:
-                // - Kitchen prints kitchen order ticket
-                // - Counter prints counter ticket/order
-                // - If only counter printer is saved, it automatically prints both tickets there
-                // - If no kitchen printer is saved, kitchen print is cancelled/skipped gracefully
-                fetch('/api/printers/auto-route', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        branch_id: cashier?.activeBranch?.id || null,
-                        is_saved_ticket: true,
-                        order: {
-                            id: savedOrderId,
-                            ticket_name: ticketName || (activeOpenTicket?.ticket_name) || `Ticket #${savedOrderId}`,
-                            table_name: resolvedTableName,
-                            dining_option_name: selectedDiningOption?.name || 'Dine in',
-                            cashier_name: cashier?.name || cashier?.username,
-                            items: cart
-                        },
-                        receipt: {
-                            orderId: savedOrderId,
-                            receipt_number: `TICKET-${savedOrderId || Date.now().toString().slice(-4)}`,
-                            store_name: cashier?.activeBranch?.name || 'SILINGAN GASTRO',
-                            branch_address: cashier?.activeBranch?.address || '',
-                            branch_phone: cashier?.activeBranch?.phone || '',
-                            cashier_name: cashier?.name || cashier?.username,
-                            customer_name: cartCustomer?.name || 'Walk-in Guest',
-                            dining_option: selectedDiningOption?.name || 'Dine in',
-                            items: cart,
-                            subtotal: subtotal,
-                            tax_amount: 0,
-                            discount_amount: discountAmount || 0,
-                            total_amount: total,
-                            footer_text: 'Ticket Saved / Open Order'
-                        }
-                    })
-                }).catch(printErr => console.warn('Auto-print error on ticket save:', printErr));
+                const ticketOrderData = {
+                    id: savedOrderId,
+                    ticket_name: ticketName || (activeOpenTicket?.ticket_name) || `Ticket #${savedOrderId}`,
+                    table_name: resolvedTableName,
+                    dining_option_name: selectedDiningOption?.name || 'Dine in',
+                    cashier_name: cashier?.name || cashier?.username,
+                    items: [...cart]
+                };
 
-                showToast('Ticket saved & sent to printer!');
+                const ticketReceiptData = {
+                    orderId: savedOrderId,
+                    receipt_number: `TICKET-${savedOrderId || Date.now().toString().slice(-4)}`,
+                    store_name: cashier?.activeBranch?.name || 'SILINGAN GASTRO',
+                    branch_address: cashier?.activeBranch?.address || '',
+                    branch_phone: cashier?.activeBranch?.phone || '',
+                    cashier_name: cashier?.name || cashier?.username,
+                    customer_name: cartCustomer?.name || 'Walk-in Guest',
+                    dining_option: selectedDiningOption?.name || 'Dine in',
+                    items: [...cart],
+                    subtotal: subtotal,
+                    tax_amount: 0,
+                    discount_amount: discountAmount || 0,
+                    total_amount: total,
+                    footer_text: 'Ticket Saved / Open Order'
+                };
+
+                if (shouldPrint) {
+                // Open print verification modal in loading/printing state
+                setTicketSavePrintModal({
+                    isOpen: true,
+                    ticketDetails: {
+                        order: ticketOrderData,
+                        receipt: ticketReceiptData,
+                        branch_id: cashier?.activeBranch?.id || null,
+                        pos_device_id: localStorage.getItem('pos_device_id') || null
+                    },
+                    initialStatus: {
+                        kitchen: 'printing',
+                        counter: 'printing',
+                        kitchenError: '',
+                        counterError: ''
+                    }
+                });
+                }
+
+                // Clear current ticket cart state
                 setIsSaveTicketModalOpen(false);
                 setCart([]);
                 setCartCustomer(null);
                 setActiveDiscount(null);
                 setActiveOpenTicket(null);
                 fetchOpenTicketsData();
+
+                if (!shouldPrint) {
+                    setSavePrintPrompt(false);
+                    showToast('Ticket saved');
+                    return;
+                }
+
+                // Dispatch auto-route printing and update modal with live checker results
+                try {
+                    const printRes = await fetch('/api/printers/auto-route', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            branch_id: cashier?.activeBranch?.id || null,
+                            pos_device_id: localStorage.getItem('pos_device_id') || null,
+                            is_saved_ticket: true,
+                            order: ticketOrderData,
+                            receipt: ticketReceiptData
+                        })
+                    });
+                    const printData = await printRes.json();
+
+                    let kitchenResStatus = 'skipped';
+                    let kitchenResError = '';
+                    let counterResStatus = 'skipped';
+                    let counterResError = '';
+
+                    if (printData.results) {
+                        if (printData.results.kitchen) {
+                            if (printData.results.kitchen.status === 'printed' || printData.results.kitchen.status === 'printed_on_counter') {
+                                kitchenResStatus = 'printed';
+                            } else {
+                                kitchenResStatus = 'failed';
+                                kitchenResError = printData.results.kitchen.error || 'Kitchen print failed';
+                            }
+                        }
+                        if (printData.results.counter) {
+                            if (printData.results.counter.status === 'printed' || printData.results.counter.status === 'printed_on_kitchen') {
+                                counterResStatus = 'printed';
+                            } else {
+                                counterResStatus = 'failed';
+                                counterResError = printData.results.counter.error || 'Counter print failed';
+                            }
+                        }
+                    } else if (!printData.success) {
+                        kitchenResStatus = 'failed';
+                        kitchenResError = printData.error || 'Printers unreachable';
+                        counterResStatus = 'failed';
+                        counterResError = printData.error || 'Printers unreachable';
+                    }
+
+                    setTicketSavePrintModal(prev => ({
+                        ...prev,
+                        initialStatus: {
+                            kitchen: kitchenResStatus,
+                            counter: counterResStatus,
+                            kitchenError: kitchenResError,
+                            counterError: counterResError
+                        }
+                    }));
+                } catch (printErr) {
+                    setTicketSavePrintModal(prev => ({
+                        ...prev,
+                        initialStatus: {
+                            kitchen: 'failed',
+                            counter: 'failed',
+                            kitchenError: printErr.message || 'Network error dispatching print',
+                            counterError: printErr.message || 'Network error dispatching print'
+                        }
+                    }));
+                }
             } else {
                 alert(data.error || 'Failed to save ticket');
             }
@@ -327,6 +737,7 @@ export default function PosTerminal() {
             console.error(err);
             alert('An error occurred during saving ticket.');
         } finally {
+            setIsSaving(false);
             setIsProcessingCheckout(false);
         }
     };
@@ -343,10 +754,17 @@ export default function PosTerminal() {
 
     const handleAddPage = async () => {
         try {
+            const currentDeviceId = localStorage.getItem('pos_device_id') || null;
+            const currentBranchId = cashier?.activeBranch?.id || null;
             const res = await fetch('/api/pos_pages', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name: `Page ${posPages.length + 1}`, sort_order: posPages.length })
+                body: JSON.stringify({ 
+                    name: `Page ${posPages.length + 1}`, 
+                    sort_order: posPages.length,
+                    branch_id: currentBranchId,
+                    pos_device_id: currentDeviceId
+                })
             });
             if (res.ok) {
                 const newPage = await res.json();
@@ -403,9 +821,19 @@ export default function PosTerminal() {
     };
 
     useEffect(() => {
+        const markLoadError = (label, error) => {
+            console.error(`Failed to fetch ${label}:`, error);
+            setLoadErrors(previous => previous.includes(label) ? previous : [...previous, label]);
+        };
+        const clearLoadError = (label) => {
+            setLoadErrors(previous => previous.filter(item => item !== label));
+        };
+
         const fetchCurrentShift = async () => {
             try {
-                const res = await fetch(`/api/shifts/current?branch_id=${cashier?.activeBranch?.id || ''}&cashier_id=${cashier?.id || ''}`);
+                const deviceId = localStorage.getItem('pos_device_id') || '';
+                const res = await fetch(`/api/shifts/current?branch_id=${cashier?.activeBranch?.id || ''}&cashier_id=${cashier?.id || ''}&pos_device_id=${deviceId}`);
+                if (!res.ok) throw new Error(`Shift status request failed (${res.status})`);
                 const data = await res.json();
                 if (data.success) {
                     setIsShiftOpen(true);
@@ -414,42 +842,61 @@ export default function PosTerminal() {
                     setIsShiftOpen(false);
                     setCurrentShift(null);
                 }
+                clearLoadError('shift status');
             } catch (err) {
-                console.error('Failed to fetch shift:', err);
+                markLoadError('shift status', err);
             }
         };
         fetchCurrentShift();
 
+        const fetchDeviceInfo = async () => {
+            const deviceId = localStorage.getItem('pos_device_id');
+            if (deviceId) {
+                try {
+                    const devRes = await fetch(`/api/pos-devices`);
+                    const allDevices = await readJsonArray(devRes, 'POS devices');
+                    const matchedDevice = allDevices.find(d => d.id.toString() === deviceId.toString());
+                    if (matchedDevice) {
+                        setDeviceInfo(matchedDevice);
+                    }
+                    clearLoadError('POS devices');
+                } catch (e) {
+                    markLoadError('POS devices', e);
+                }
+            }
+        };
+        fetchDeviceInfo();
+
         const fetchTaxes = async () => {
             try {
                 const res = await fetch('/api/taxes');
-                if (res.ok) {
-                    const data = await res.json();
-                    setTaxes(data);
-                }
+                const data = await readJsonArray(res, 'Taxes');
+                setTaxes(data.map(normalizeTax));
+                clearLoadError('taxes');
             } catch (err) {
-                console.error('Failed to fetch taxes:', err);
+                markLoadError('taxes', err);
             }
         };
         fetchTaxes();
 
         const fetchDiningOptions = async () => {
             try {
-                const res = await fetch('/api/dining-options');
-                if (res.ok) {
-                    const data = await res.json();
-                    setDiningOptions(data);
-                    if (data.length > 0) setSelectedDiningOption(data[0]);
-                }
+                const branchId = cashier?.activeBranch?.id || '';
+                const res = await fetch(`/api/dining-options?branch_id=${branchId}`);
+                const data = await readJsonArray(res, 'Dining options');
+                setDiningOptions(data);
+                if (data.length > 0) setSelectedDiningOption(data[0]);
+                clearLoadError('dining options');
             } catch (err) {
-                console.error('Failed to fetch dining options:', err);
+                markLoadError('dining options', err);
             }
         };
         fetchDiningOptions();
         
         const fetchSettings = async () => {
             try {
-                const res = await fetch('/api/settings');
+                const branchId = cashier?.activeBranch?.id || '';
+                const res = await fetch(`/api/settings?branch_id=${branchId}`);
                 if (res.ok) {
                     const data = await res.json();
                     if (data.openTicketsConfig) {
@@ -469,36 +916,151 @@ export default function PosTerminal() {
         const fetchTables = async () => {
             try {
                 const res = await fetch(`/api/tables?branch_id=${cashier?.activeBranch?.id || ''}`);
-                if (res.ok) {
-                    const data = await res.json();
-                    if (Array.isArray(data)) setAllTables(data);
-                }
+                const data = await readJsonArray(res, 'Tables');
+                setAllTables(data);
+                clearLoadError('tables');
             } catch (err) {
-                console.error('Failed to fetch tables:', err);
+                markLoadError('tables', err);
             }
         };
         fetchTables();
 
+        const fetchDiscounts = async () => {
+            try {
+                const branchId = cashier?.activeBranch?.id || '';
+                const res = await fetch(`/api/discounts?branch_id=${branchId}`);
+                const data = await readJsonArray(res, 'Discounts');
+                setAvailableDiscounts(data);
+                clearLoadError('discounts');
+            } catch (err) {
+                markLoadError('discounts', err);
+            }
+        };
+        fetchDiscounts();
+
         const fetchPosPages = async () => {
             try {
-                const res = await fetch(`/api/pos_pages?branch_id=${cashier?.activeBranch?.id || ''}`);
-                if (res.ok) {
-                    const data = await res.json();
-                    setPosPages(data);
-                    if (data.length > 0) {
-                        // Default to the first page
-                        setActivePageId(prev => prev === null ? data[0].id : prev);
-                    }
+                const currentDeviceId = localStorage.getItem('pos_device_id') || '';
+                const currentBranchId = cashier?.activeBranch?.id || '';
+                const res = await fetch(`/api/pos_pages?branch_id=${currentBranchId}&pos_device_id=${currentDeviceId}`);
+                const data = await readJsonArray(res, 'POS pages');
+                setPosPages(data);
+                if (data.length > 0) {
+                    // Default to the first page
+                    setActivePageId(prev => prev === null ? data[0].id : prev);
                 }
+                clearLoadError('POS pages');
             } catch (err) {
-                console.error('Failed to fetch pos pages:', err);
+                markLoadError('POS pages', err);
             }
         };
         fetchPosPages();
-    }, []);
+    }, [cashier]);
+
+    const handleMoveSlot = async (fromIndex, toIndex) => {
+        if (!activePageId) return;
+        const fromIdx = Number(fromIndex);
+        const toIdx = Number(toIndex);
+        if (isNaN(fromIdx) || isNaN(toIdx) || fromIdx === toIdx) return;
+
+        const currentPage = posPages.find(p => p.id === activePageId);
+        if (!currentPage) return;
+
+        const currentItems = [...(currentPage.items || [])];
+        const fromItem = currentItems.find(i => Number(i.grid_index) === fromIdx);
+        const toItem = currentItems.find(i => Number(i.grid_index) === toIdx);
+
+        if (!fromItem) return;
+
+        // Swap or move
+        const updatedItems = currentItems.filter(i => Number(i.grid_index) !== fromIdx && Number(i.grid_index) !== toIdx);
+        
+        // Move fromItem to toIdx
+        updatedItems.push({
+            ...fromItem,
+            grid_index: toIdx
+        });
+
+        // If toItem existed, move it to fromIdx (swap)
+        if (toItem) {
+            updatedItems.push({
+                ...toItem,
+                grid_index: fromIdx
+            });
+        }
+
+        // Optimistically update posPages immediately
+        const updatedPages = posPages.map(page => {
+            if (page.id === activePageId) {
+                return { ...page, items: updatedItems };
+            }
+            return page;
+        });
+        setPosPages(updatedPages);
+
+        // Persist to backend
+        try {
+            const payloadItems = updatedItems.map(item => ({
+                grid_index: Number(item.grid_index),
+                type: item.type,
+                reference_id: item.reference_id
+            }));
+
+            await fetch(`/api/pos_pages/${activePageId}/items`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ items: payloadItems })
+            });
+
+            // Refresh to ensure synced joins
+            const currentDeviceId = localStorage.getItem('pos_device_id') || '';
+            const currentBranchId = cashier?.activeBranch?.id || '';
+            const refreshRes = await fetch(`/api/pos_pages?branch_id=${currentBranchId}&pos_device_id=${currentDeviceId}`);
+            if (refreshRes.ok) {
+                setPosPages(await readJsonArray(refreshRes, 'POS pages'));
+            }
+            showToast('Slot updated!');
+        } catch (err) {
+            console.error('Failed to move slot:', err);
+        }
+    };
+
+    const handleSalesBack = () => {
+        if (currentView !== 'Sales') {
+            setCurrentView('Sales');
+        } else if (activeOpenTicket) {
+            setActiveOpenTicket(null);
+            setCart([]);
+            setSelectedCustomer(null);
+            setTicketName('');
+            setSelectedTable(null);
+        } else if (searchQuery) {
+            setSearchQuery('');
+        } else if (selectedCategory !== 'All') {
+            setSelectedCategory('All');
+        } else if (window.history.length > 1) {
+            window.history.back();
+        }
+    };
 
     return (
-        <div className="flex h-screen glass-bg text-gray-200 overflow-hidden font-sans select-none relative">
+        <PullToRefresh onRefresh={async () => { await fetchOpenTicketsData(); window.location.reload(); }}>
+            <div className="flex h-screen glass-bg text-gray-200 overflow-hidden font-sans select-none relative">
+
+            {loadErrors.length > 0 && (
+                <div className="absolute top-3 left-1/2 -translate-x-1/2 z-[120] max-w-[90vw] rounded-xl border border-red-400/40 bg-red-950/95 px-4 py-3 shadow-2xl flex items-center gap-4">
+                    <span className="text-sm text-red-100">
+                        Some POS data failed to load ({loadErrors.join(', ')}). Affected features are temporarily unavailable.
+                    </span>
+                    <button
+                        type="button"
+                        onClick={() => window.location.reload()}
+                        className="shrink-0 rounded-lg bg-red-400 px-3 py-1.5 text-sm font-bold text-red-950 hover:bg-red-300"
+                    >
+                        Retry
+                    </button>
+                </div>
+            )}
             
             {/* Dark overlay for sidebar */}
             {isSidebarOpen && (
@@ -513,7 +1075,7 @@ export default function PosTerminal() {
                 <div className="flex flex-col h-full bg-[#1e1e1e]">
                     <div className="h-16 px-6 border-b border-white/10 flex items-center gap-4 shrink-0 bg-charcoal/40">
                         <div className="h-8 w-8 rounded-full overflow-hidden border border-white/10 bg-black flex items-center justify-center">
-                            <img src="/logo.png" alt="Silingan" className="h-full w-full object-cover" />
+                            <img src={`${import.meta.env.BASE_URL}logo.png`} alt="Silingan" className="h-full w-full object-cover" />
                         </div>
                         <div>
                             <h1 className="text-butterscotch font-black text-xl leading-tight tracking-wide">SILINGAN</h1>
@@ -521,17 +1083,17 @@ export default function PosTerminal() {
                         </div>
                     </div>
                     <div className="flex-1 py-4 flex flex-col gap-1 bg-charcoal-dark/20">
-                        {['Sales', 'Receipts', 'Tables', 'Shift', 'Settings', 'Back Office'].map(item => (
+                        {['Sales', 'Receipts', 'Tables', 'Shift', 'Items', 'Settings', 'Back Office'].map(item => (
                             <button 
                                 key={item} 
                                 onClick={() => {
                                     if (item === 'Tables') {
                                         fetchOpenTicketsData();
                                         setIsTableSelectorModalOpen(true);
-                                    } else if (item === 'Sales' || item === 'Shift' || item === 'Receipts') {
+                                    } else if (item === 'Sales' || item === 'Shift' || item === 'Receipts' || item === 'Items') {
                                         setCurrentView(item);
                                     } else if (item === 'Settings') {
-                                        window.open(`${window.location.protocol}//${window.location.hostname}:5174/admin/settings`, '_blank');
+                                        setCurrentView('Settings');
                                     } else if (item === 'Back Office') {
                                         window.open(`${window.location.protocol}//${window.location.hostname}:5174/admin`, '_blank');
                                     }
@@ -570,11 +1132,23 @@ export default function PosTerminal() {
                     setCurrentShift={setCurrentShift}
                     setCurrentView={setCurrentView}
                 />
+            ) : currentView === 'Settings' ? (
+                <POSSettings 
+                    onMenuClick={() => setIsSidebarOpen(true)}
+                    onBack={() => setCurrentView('Sales')}
+                />
             ) : currentView === 'Receipts' ? (
                 <PosReceiptsView 
                     cashier={cashier}
                     currentShift={currentShift}
                     onBack={() => setCurrentView('Sales')}
+                    onMenuClick={() => setIsSidebarOpen(true)}
+                />
+            ) : currentView === 'Items' ? (
+                <PosItemsView 
+                    cashier={cashier}
+                    onBack={() => setCurrentView('Sales')}
+                    onMenuClick={() => setIsSidebarOpen(true)}
                 />
             ) : (
                 <>
@@ -582,48 +1156,105 @@ export default function PosTerminal() {
                     <div className="flex-1 flex flex-col border-r border-white/10 w-full min-w-0">
                 
                 {/* Left Header */}
-                <header className="h-14 sm:h-16 px-2 sm:px-4 glass-panel flex items-center justify-between !border-0 !border-b !border-white/10 !shadow-none !rounded-none">
-                    <div className="flex items-center gap-2 sm:gap-4 min-w-0">
+                <header className="h-14 sm:h-16 px-2 sm:px-4 glass-panel flex items-center justify-between !border-0 !border-b !border-white/10 !shadow-none !rounded-none gap-1 sm:gap-2">
+                    <div className="flex items-center gap-1 sm:gap-2.5 min-w-0 flex-1">
+                        <button 
+                            onClick={handleSalesBack}
+                            className="p-1.5 sm:p-2 -ml-1 text-gray-400 hover:text-white transition-colors rounded-full hover:bg-white/10 shrink-0 cursor-pointer"
+                            title="Back"
+                        >
+                            <ArrowLeft size={19} />
+                        </button>
                         <button 
                             onClick={() => setIsSidebarOpen(true)}
-                            className="p-2 -ml-1 sm:-ml-2 text-gray-400 hover:text-white transition-colors rounded-full hover:bg-white/10 shrink-0"
+                            className="p-1.5 sm:p-2 text-gray-400 hover:text-white transition-colors rounded-full hover:bg-white/10 shrink-0 cursor-pointer"
+                            title="Main Menu"
                         >
-                            <Menu size={22} />
+                            <Menu size={20} />
                         </button>
                         
-                        <div className="h-6 sm:h-8 w-px bg-white/10 mx-1 shrink-0"></div>
-                        <div className="h-7 w-7 sm:h-8 sm:w-8 rounded-full overflow-hidden border border-white/10 shrink-0 bg-black flex items-center justify-center">
-                            <img src="/logo.png" alt="Silingan" className="h-full w-full object-cover" />
+                        <div className="hidden sm:block h-6 sm:h-8 w-px bg-white/10 mx-0.5 shrink-0"></div>
+                        <div className="hidden xs:flex h-7 w-7 sm:h-8 sm:w-8 rounded-full overflow-hidden border border-white/10 shrink-0 bg-black items-center justify-center">
+                            <img src={`${import.meta.env.BASE_URL}logo.png`} alt="Silingan" className="h-full w-full object-cover" />
                         </div>
-                        <div className="h-6 sm:h-8 w-px bg-white/10 mx-1 shrink-0"></div>
+                        <div className="hidden sm:block h-6 sm:h-8 w-px bg-white/10 mx-0.5 shrink-0"></div>
                         
                         {cashier?.activeBranch && (
-                            <span className="text-[10px] sm:text-xs font-bold bg-[#1e1e1e] px-2 sm:px-3 py-1 sm:py-1.5 rounded-full text-butterscotch mr-1 sm:mr-2 border border-white/5 tracking-wider uppercase shrink-0 max-w-[100px] sm:max-w-none truncate">
-                                {cashier.activeBranch.name}
+                            <span className="text-[10px] sm:text-xs font-bold bg-[#1e1e1e] px-2 sm:px-3 py-1 sm:py-1.5 rounded-full text-butterscotch border border-white/5 tracking-wider uppercase shrink min-w-0 max-w-[100px] sm:max-w-none truncate flex items-center gap-1">
+                                <span className="truncate">{cashier.activeBranch.name}</span>
+                                {deviceInfo && (
+                                    <span className="hidden md:inline text-white truncate font-normal">• {deviceInfo.name}</span>
+                                )}
                             </span>
                         )}
                         
                         {activePageId === null ? (
-                            <button className="flex items-center gap-1.5 text-base sm:text-lg font-medium text-white hover:text-butterscotch transition-colors truncate">
-                                <span className="truncate">All items</span> <ChevronDown size={16} className="text-gray-400 shrink-0" />
+                            <button className="hidden sm:flex items-center gap-1 text-sm sm:text-base font-medium text-white hover:text-butterscotch transition-colors truncate">
+                                <span className="truncate">All items</span> <ChevronDown size={14} className="text-gray-400 shrink-0" />
                             </button>
                         ) : (
-                            <span className="text-base sm:text-lg font-medium text-white tracking-wide truncate max-w-[120px] sm:max-w-none">
+                            <span className="hidden sm:inline text-sm sm:text-base font-medium text-white tracking-wide truncate max-w-[120px]">
                                 {posPages.find(p => p.id === activePageId)?.name || 'Custom Page'}
                             </span>
                         )}
                     </div>
                     
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+                        {/* Live Online / Offline Sync Badge */}
+                        <div className="flex items-center">
+                            {isOnline ? (
+                                <button
+                                    onClick={async () => {
+                                        if (offlinePendingCount > 0) {
+                                            setIsSyncingOffline(true);
+                                            try {
+                                                const res = await syncOfflineOrders();
+                                                showToast(`Synced ${res.synced} offline order(s)`);
+                                                fetchOpenTicketsData();
+                                            } finally {
+                                                setIsSyncingOffline(false);
+                                                refreshOfflineCount();
+                                            }
+                                        }
+                                    }}
+                                    className={`flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-full text-[10px] font-bold tracking-wider uppercase border transition-all ${
+                                        offlinePendingCount > 0 
+                                            ? 'bg-amber-500/20 border-amber-500/40 text-amber-300 hover:bg-amber-500/30 cursor-pointer animate-pulse'
+                                            : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400 cursor-default'
+                                    }`}
+                                    title={offlinePendingCount > 0 ? 'Click to sync pending orders' : 'POS Connected to Server'}
+                                >
+                                    <Wifi size={13} className={isSyncingOffline ? 'animate-spin' : ''} />
+                                    <span className="hidden sm:inline">{isSyncingOffline ? 'Syncing...' : (offlinePendingCount > 0 ? `${offlinePendingCount} Queued` : 'Online')}</span>
+                                    {offlinePendingCount > 0 && <span className="sm:hidden font-bold">{offlinePendingCount}</span>}
+                                </button>
+                            ) : (
+                                <div 
+                                    className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-full text-[10px] font-bold tracking-wider uppercase bg-rose-500/20 border border-rose-500/40 text-rose-300 shadow-sm"
+                                    title="Operating offline."
+                                >
+                                    <WifiOff size={13} />
+                                    <span className="hidden sm:inline">Offline {offlinePendingCount > 0 ? `(${offlinePendingCount})` : ''}</span>
+                                </div>
+                            )}
+                        </div>
+
                         <button 
                             onClick={() => { setActivePageId(null); setSetupMode(false); }}
-                            className={`p-2 transition-colors rounded-lg ${activePageId === null ? 'text-butterscotch bg-white/10' : 'text-gray-400 hover:text-white hover:bg-charcoal-light/50'}`}
+                            className={`p-1.5 sm:p-2 transition-colors rounded-lg ${activePageId === null ? 'text-butterscotch bg-white/10' : 'text-gray-400 hover:text-white hover:bg-charcoal-light/50'}`}
                             title="All Items Grid"
                         >
-                            <LayoutGrid size={22} />
+                            <LayoutGrid size={18} />
                         </button>
-                        <button className="p-2 text-gray-400 hover:text-white transition-colors rounded-full hover:bg-charcoal-light/50">
-                            <Search size={22} />
+                        <button
+                            onClick={() => {
+                                const q = window.prompt('Search menu items:', searchQuery || '');
+                                if (q !== null) setSearchQuery(q);
+                            }}
+                            className="p-1.5 sm:p-2 text-gray-400 hover:text-white transition-colors rounded-full hover:bg-charcoal-light/50"
+                            title="Search items"
+                        >
+                            <Search size={18} />
                         </button>
                     </div>
                 </header>
@@ -647,6 +1278,10 @@ export default function PosTerminal() {
                     ) : (
                         <div className="absolute inset-0">
                             <ItemsGrid 
+                                homeLayout={posHomeLayout}
+                                branchId={cashier?.activeBranch?.id || null}
+                                refreshKey={catalogRefreshKey}
+                                onProductsLoaded={setCatalogProducts}
                                 addToCart={addToCart} 
                                 applyDiscount={applyDiscount}
                                 setupMode={setupMode}
@@ -657,6 +1292,7 @@ export default function PosTerminal() {
                                     setIsAddItemModalOpen(true);
                                 }}
                                 onLongPress={() => setSetupMode(!setupMode)}
+                                onMoveSlot={handleMoveSlot}
                             />
                         </div>
                     )}
@@ -808,8 +1444,7 @@ export default function PosTerminal() {
                             ) : (
                                 <button 
                                     onClick={() => {
-                                        fetchOpenTicketsData();
-                                        setIsSaveTicketModalOpen(true);
+                                        handleSaveClick();
                                     }}
                                     className="px-3 py-2.5 bg-white/10 hover:bg-white/20 text-white font-bold text-xs tracking-wider uppercase rounded transition-all"
                                 >
@@ -877,7 +1512,7 @@ export default function PosTerminal() {
                                                 ><Split size={16}/> Split ticket</button>
                                                 
                                                 <button 
-                                                    onClick={() => { setIsTicketDropdownOpen(false); fetchOpenTicketsData(); showToast('Synced successfully'); }} 
+                                                    onClick={() => { setIsTicketDropdownOpen(false); handleManualSync(); }} 
                                                     className="w-full text-left px-4 py-3 flex items-center gap-4 transition-colors text-gray-300 hover:bg-white/5"
                                                 ><RefreshCw size={16}/> Sync</button>
                                             </div>
@@ -953,25 +1588,12 @@ export default function PosTerminal() {
                                     </div>
                                 ) : (
                                     cart.map(item => (
-                                        <div 
-                                            key={item.id} 
-                                            onClick={() => setEditingCartItem({ ...item, tempQty: item.quantity, tempComment: item.comment || '' })}
-                                            className="bg-white/5 rounded p-3 hover:bg-white/10 transition-colors cursor-pointer"
-                                        >
-                                            <div className="flex justify-between items-start mb-1">
-                                                <span className="text-gray-200 font-medium text-sm">{item.name}</span>
-                                                <span className="text-white font-semibold text-sm">₱{(item.price * item.quantity).toFixed(2)}</span>
-                                            </div>
-                                            <div className="flex justify-between items-center text-xs">
-                                                <div>
-                                                    <span className="text-gray-400">₱{item.price.toFixed(2)} / ea</span>
-                                                    <span className="text-gray-500 ml-2">× {item.quantity}</span>
-                                                </div>
-                                            </div>
-                                            {item.comment && (
-                                                <p className="text-xs text-butterscotch/70 mt-1 italic">💬 {item.comment}</p>
-                                            )}
-                                        </div>
+                                        <SwipeableCartItem
+                                            key={item.cartItemId || item.id}
+                                            item={item}
+                                            onEdit={() => handleEditCartItem(item)}
+                                            onRemove={() => removeFromCart(item.cartItemId || item.id)}
+                                        />
                                     ))
                                 )}
                             </div>
@@ -1020,8 +1642,7 @@ export default function PosTerminal() {
                                             disabled={isProcessingCheckout}
                                             onClick={() => {
                                                 setIsMobileCartOpen(false);
-                                                fetchOpenTicketsData();
-                                                setIsSaveTicketModalOpen(true);
+                                                handleSaveClick();
                                             }}
                                             className="flex-1 h-12 bg-white/10 hover:bg-white/20 text-white font-bold text-xs tracking-widest uppercase rounded flex items-center justify-center transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                                         >
@@ -1036,7 +1657,7 @@ export default function PosTerminal() {
                                         }}
                                         className="flex-1 h-12 bg-butterscotch hover:bg-[#e5aa00] text-black font-bold text-xs tracking-widest uppercase rounded flex items-center justify-center transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-lg"
                                     >
-                                        Charge ₱{total.toFixed(2)}
+                                        Charge
                                     </button>
                                 </div>
                             </div>
@@ -1079,7 +1700,13 @@ export default function PosTerminal() {
                                                     if(!activeOpenTicket) return; 
                                                     setIsTicketDropdownOpen(false);
                                                     setSelectedTicketIds([activeOpenTicket.id]); 
-                                                    try { const res = await fetch('/api/employees'); if (res.ok) setEmployeesList(await res.json()); } catch(e) {}
+                                                    try {
+                                                        const res = await fetch('/api/employees');
+                                                        setEmployeesList(await readJsonArray(res, 'Employees'));
+                                                    } catch (error) {
+                                                        console.error('Failed to fetch employees:', error);
+                                                        showToast('Unable to load employees');
+                                                    }
                                                     setIsAssignModalOpen(true); 
                                                 }} 
                                                 className={`w-full text-left px-4 py-3 flex items-center gap-4 transition-colors ${!activeOpenTicket ? 'text-gray-600 cursor-not-allowed' : 'text-gray-300 hover:bg-white/5'}`}
@@ -1101,7 +1728,6 @@ export default function PosTerminal() {
                                                     let ticketId = activeOpenTicket?.id;
                                                     if (!ticketId && cart.length > 0) {
                                                         try {
-                                                            const total = cart.reduce((s, i) => s + parseFloat(i.price) * i.quantity, 0);
                                                             const res = await fetch('/api/orders/create', {
                                                                 method: 'POST',
                                                                 headers: { 'Content-Type': 'application/json' },
@@ -1114,7 +1740,10 @@ export default function PosTerminal() {
                                                                     total_amount: total,
                                                                     status: 'open',
                                                                     discount_id: activeDiscount ? activeDiscount.id : null,
-                                                                    discount_amount: discountAmount
+                                                                    discount_name: activeDiscount?.name || null,
+                                                                    discount_amount: discountAmount,
+                                                                    branch_id: cashier?.activeBranch?.id || null,
+                                                                    pos_device_id: localStorage.getItem('pos_device_id') || null
                                                                 })
                                                             });
                                                             const data = await res.json();
@@ -1132,7 +1761,7 @@ export default function PosTerminal() {
                                             ><ArrowRightLeft size={16}/> Move ticket</button>
                                             
                                             <button 
-                                                onClick={() => { setIsTicketDropdownOpen(false); fetchOpenTicketsData(); showToast('Synced successfully'); }} 
+                                                onClick={() => { setIsTicketDropdownOpen(false); handleManualSync(); }} 
                                                 className="w-full text-left px-4 py-3 flex items-center gap-4 transition-colors text-gray-300 hover:bg-white/5"
                                             ><RefreshCw size={16}/> Sync</button>
                                         </div>
@@ -1202,25 +1831,12 @@ export default function PosTerminal() {
                                 </div>
                             ) : (
                                 cart.map(item => (
-                                    <div 
-                                        key={item.id} 
-                                        onClick={() => setEditingCartItem({ ...item, tempQty: item.quantity, tempComment: item.comment || '' })}
-                                        className="bg-white/5 rounded p-3 hover:bg-white/10 transition-colors cursor-pointer"
-                                    >
-                                        <div className="flex justify-between items-start mb-1">
-                                            <span className="text-gray-200 font-medium">{item.name}</span>
-                                            <span className="text-white font-semibold">₱{(item.price * item.quantity).toFixed(2)}</span>
-                                        </div>
-                                        <div className="flex justify-between items-center text-sm">
-                                            <div>
-                                                <span className="text-gray-400">₱{item.price.toFixed(2)} / ea</span>
-                                                <span className="text-gray-500 ml-2">× {item.quantity}</span>
-                                            </div>
-                                        </div>
-                                        {item.comment && (
-                                            <p className="text-xs text-butterscotch/70 mt-1 italic">💬 {item.comment}</p>
-                                        )}
-                                    </div>
+                                    <SwipeableCartItem
+                                        key={item.cartItemId || item.id}
+                                        item={item}
+                                        onEdit={() => handleEditCartItem(item)}
+                                        onRemove={() => removeFromCart(item.cartItemId || item.id)}
+                                    />
                                 ))
                             )}
                         </div>
@@ -1267,8 +1883,7 @@ export default function PosTerminal() {
                                     <button 
                                         disabled={isProcessingCheckout}
                                         onClick={() => {
-                                            fetchOpenTicketsData();
-                                            setIsSaveTicketModalOpen(true);
+                                            handleSaveClick();
                                         }}
                                         className="flex-1 h-14 bg-white/10 hover:bg-white/20 text-white font-bold tracking-widest uppercase rounded flex items-center justify-center transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                                     >
@@ -1280,7 +1895,7 @@ export default function PosTerminal() {
                                     onClick={() => setIsCheckoutModalOpen(true)}
                                     className="flex-1 h-14 bg-butterscotch hover:bg-[#e5aa00] text-black font-bold tracking-widest uppercase rounded flex items-center justify-center transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                                 >
-                                    Charge ₱{total.toFixed(2)}
+                                    Charge
                                 </button>
                             </div>
                         </div>
@@ -1326,6 +1941,33 @@ export default function PosTerminal() {
                 branchId={cashier?.activeBranch?.id || null}
                 onComplete={handleCheckoutComplete}
             />
+
+            {/* Re-save prompt for an already-saved ticket: printing is optional */}
+            {savePrintPrompt && activeOpenTicket && (
+                <div className="absolute inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={() => setSavePrintPrompt(false)}>
+                    <div className="bg-charcoal-dark border border-white/10 p-6 rounded-lg w-full max-w-sm shadow-2xl" onClick={e => e.stopPropagation()}>
+                        <h2 className="text-lg font-bold text-butterscotch mb-1 uppercase tracking-wider">Save Ticket</h2>
+                        <p className="text-gray-400 text-sm mb-5">Update “{activeOpenTicket.ticket_name || `Order #${activeOpenTicket.id}`}”. Do you want to print it?</p>
+                        <div className="space-y-3">
+                            <button
+                                disabled={isSaving || isProcessingCheckout}
+                                onClick={() => { setSavePrintPrompt(false); handleSaveTicket(activeOpenTicket.ticket_name, activeOpenTicket.table_id || null, activeOpenTicket.pax || 1, true); }}
+                                className="w-full bg-butterscotch hover:bg-[#e5aa00] text-black font-bold p-3 rounded transition-colors disabled:opacity-50"
+                            >
+                                {isSaving ? 'Saving...' : 'Save & Print'}
+                            </button>
+                            <button
+                                disabled={isProcessingCheckout}
+                                onClick={() => handleSaveTicket(activeOpenTicket.ticket_name, activeOpenTicket.table_id || null, activeOpenTicket.pax || 1, false)}
+                                className="w-full bg-white/10 hover:bg-white/20 text-white font-bold p-3 rounded transition-colors disabled:opacity-50"
+                            >
+                                Save Only (No Print)
+                            </button>
+                            <button onClick={() => setSavePrintPrompt(false)} className="w-full text-gray-400 hover:text-white text-sm py-2">Cancel</button>
+                        </div>
+                    </div>
+                </div>
+            )}
 
             {/* Save Ticket Modal */}
             {isSaveTicketModalOpen && (
@@ -1395,24 +2037,145 @@ export default function PosTerminal() {
                                 <input 
                                     type="text" 
                                     id="customTicketName"
-                                    className="w-full bg-black/30 border border-white/10 rounded p-3 text-white focus:outline-none focus:border-butterscotch transition-colors"
+                                    value={customTicketName}
+                                    onChange={(e) => setCustomTicketName(e.target.value)}
+                                    className={`w-full bg-black/30 border rounded p-3 text-white focus:outline-none transition-colors ${nameCheck.exists ? 'border-red-500 focus:border-red-500' : 'border-white/10 focus:border-butterscotch'}`}
                                     placeholder="Enter ticket name"
                                     onKeyDown={(e) => {
-                                        if (e.key === 'Enter' && e.target.value.trim()) {
-                                            handleSaveTicket(e.target.value.trim());
+                                        const v = customTicketName.trim();
+                                        if (e.key === 'Enter' && v && !nameCheck.exists && !nameCheck.checking) {
+                                            handleSaveTicket(v);
                                         }
                                     }}
                                 />
+                                {nameCheck.exists && (
+                                    <p className="text-red-400 text-xs mt-2">This ticket name is already in use on this POS device. Please choose a different name.</p>
+                                )}
+                                {!nameCheck.exists && customTicketName.trim() && !nameCheck.checking && (
+                                    <p className="text-gray-400 text-xs mt-2">Name is available.</p>
+                                )}
                                 <button 
+                                    disabled={isSaving || !customTicketName.trim() || nameCheck.exists || nameCheck.checking}
                                     onClick={() => {
-                                        const val = document.getElementById('customTicketName').value.trim();
-                                        if(val) handleSaveTicket(val);
+                                        const val = customTicketName.trim();
+                                        if (val && !nameCheck.exists) handleSaveTicket(val);
                                     }}
-                                    className="w-full mt-3 bg-butterscotch hover:bg-[#e5aa00] text-black font-bold p-3 rounded transition-colors"
+                                    className="w-full mt-3 bg-butterscotch hover:bg-[#e5aa00] text-black font-bold p-3 rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                                 >
-                                    Save as Custom
+                                    {isSaving ? 'Saving...' : 'Save as Custom'}
                                 </button>
                             </div>
+
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Manager PIN & Reason Void Modal */}
+            {voidAuthModal.open && (
+                <div className="absolute inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+                    <div className="bg-charcoal-dark border border-white/10 p-6 rounded-lg w-full max-w-sm shadow-2xl space-y-4">
+                        <h3 className="text-lg font-bold text-rose-400 uppercase tracking-wider">Authorize Void / Delete</h3>
+                        {voidAuthModal.error && (
+                            <div className="p-2.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 text-xs">
+                                {voidAuthModal.error}
+                            </div>
+                        )}
+                        <div>
+                            <label className="text-xs text-gray-400 block mb-1">Void Reason</label>
+                            <input
+                                type="text"
+                                value={voidAuthModal.reason}
+                                onChange={(e) => setVoidAuthModal(prev => ({ ...prev, reason: e.target.value }))}
+                                placeholder="e.g. Customer cancelled"
+                                className="w-full bg-black/40 border border-white/15 rounded px-3 py-2 text-sm text-white outline-none focus:border-butterscotch"
+                            />
+                        </div>
+                        <div>
+                            <label className="text-xs text-gray-400 block mb-1">Manager PIN</label>
+                            <input
+                                type="password"
+                                inputMode="numeric"
+                                value={voidAuthModal.manager_pin}
+                                onChange={(e) => setVoidAuthModal(prev => ({ ...prev, manager_pin: e.target.value }))}
+                                placeholder="Enter Manager PIN"
+                                className="w-full bg-black/40 border border-white/15 rounded px-3 py-2 text-sm text-white outline-none focus:border-butterscotch"
+                            />
+                        </div>
+                        <div className="flex gap-2 pt-2">
+                            <button
+                                type="button"
+                                onClick={() => setVoidAuthModal({ open: false, ticketId: null, reason: '', manager_pin: '', error: '' })}
+                                className="flex-1 py-2 rounded border border-white/15 text-gray-300 hover:text-white text-xs font-bold uppercase"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="button"
+                                onClick={async () => {
+                                    try {
+                                        if (voidAuthModal.mode === 'item') {
+                                            const res = await fetch(`/api/orders/${voidAuthModal.ticketId}/void-item`, {
+                                                method: 'POST',
+                                                headers: { 'Content-Type': 'application/json' },
+                                                body: JSON.stringify({
+                                                    item_id: voidAuthModal.itemId,
+                                                    amount: voidAuthModal.itemAmount || 0,
+                                                    reason: voidAuthModal.reason,
+                                                    manager_pin: voidAuthModal.manager_pin
+                                                })
+                                            });
+                                            const data = await res.json().catch(() => ({}));
+                                            if (!res.ok) {
+                                                setVoidAuthModal(prev => ({ ...prev, error: data.error || `Error ${res.status}` }));
+                                                return;
+                                            }
+                                            if (Array.isArray(data.items)) {
+                                                setCart(hydrateReturnedOrderItems(data.items));
+                                            } else {
+                                                const removeKey = voidAuthModal.cartItemId || voidAuthModal.itemId;
+                                                setCart(prevCart => prevCart.filter(item => (item.cartItemId || item.id) !== removeKey));
+                                            }
+                                            if (data.order) {
+                                                setActiveOpenTicket(prev => prev ? { ...prev, ...data.order } : prev);
+                                            }
+                                            fetchOpenTicketsData();
+                                            setVoidAuthModal({ open: false, mode: 'ticket', ticketId: null, ticketIds: [], itemId: null, reason: '', manager_pin: '', error: '' });
+                                            showToast('Item voided');
+                                            return;
+                                        }
+                                        const ids = voidAuthModal.ticketIds?.length ? voidAuthModal.ticketIds : [voidAuthModal.ticketId];
+                                        for (const id of ids) {
+                                            const res = await fetch(`/api/orders/${id}`, {
+                                                method: 'DELETE',
+                                                headers: { 'Content-Type': 'application/json' },
+                                                body: JSON.stringify({
+                                                    reason: voidAuthModal.reason,
+                                                    manager_pin: voidAuthModal.manager_pin
+                                                })
+                                            });
+                                            const data = await res.json().catch(() => ({}));
+                                            if (!res.ok) {
+                                                setVoidAuthModal(prev => ({ ...prev, error: data.error || `Error ${res.status}` }));
+                                                return;
+                                            }
+                                        }
+                                        setVoidAuthModal({ open: false, ticketId: null, ticketIds: [], reason: '', manager_pin: '', error: '' });
+                                        setSelectedTicketIds([]);
+                                        if (activeOpenTicket && ids.includes(activeOpenTicket.id)) {
+                                            setCart([]);
+                                            setActiveOpenTicket(null);
+                                        }
+                                        fetchOpenTicketsData();
+                                        showToast('Ticket(s) voided');
+                                    } catch (err) {
+                                        setVoidAuthModal(prev => ({ ...prev, error: err.message || 'Network error' }));
+                                    }
+                                }}
+                                className="flex-1 py-2 rounded bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold uppercase"
+                            >
+                                Confirm Void
+                            </button>
                         </div>
                     </div>
                 </div>
@@ -1428,15 +2191,15 @@ export default function PosTerminal() {
                                 <span className="text-butterscotch font-medium">{selectedTicketIds.length} selected</span>
                                 <div className="flex items-center gap-4">
                                     <button 
-                                        onClick={async () => {
-                                            if(window.confirm('Are you sure you want to delete the selected ticket(s)?')) {
-                                                for(let id of selectedTicketIds) {
-                                                    await fetch(`/api/orders/${id}`, { method: 'DELETE' });
-                                                }
-                                                showToast('Tickets deleted');
-                                                setSelectedTicketIds([]);
-                                                fetchOpenTicketsData();
-                                            }
+                                        onClick={() => {
+                                            setVoidAuthModal({
+                                                open: true,
+                                                ticketId: selectedTicketIds[0],
+                                                ticketIds: [...selectedTicketIds],
+                                                reason: '',
+                                                manager_pin: '',
+                                                error: ''
+                                            });
                                         }}
                                         className="text-gray-400 hover:text-red-400 transition-colors" title="Delete"
                                     ><Trash2 size={20} /></button>
@@ -1452,8 +2215,11 @@ export default function PosTerminal() {
                                                 onClick={async () => {
                                                     try {
                                                         const res = await fetch('/api/employees');
-                                                        if (res.ok) setEmployeesList(await res.json());
-                                                    } catch(e) {}
+                                                        setEmployeesList(await readJsonArray(res, 'Employees'));
+                                                    } catch (error) {
+                                                        console.error('Failed to fetch employees:', error);
+                                                        showToast('Unable to load employees');
+                                                    }
                                                     setIsAssignModalOpen(true);
                                                 }}
                                                 className="text-gray-400 hover:text-white transition-colors" title="Assign to..."
@@ -1519,13 +2285,8 @@ export default function PosTerminal() {
                                                         <button 
                                                             onClick={() => {
                                                                 setActiveOpenTicket(ticket);
-                                                                setCart(ticket.items.map(item => ({...item, in_stock: 999})));
-                                                                setActiveDiscount(ticket.discount_id ? {
-                                                                    id: ticket.discount_id,
-                                                                    name: ticket.discount_name,
-                                                                    discount_type: ticket.discount_type,
-                                                                    value: ticket.discount_value
-                                                                } : null);
+                                                                setCart(hydrateTicketItems(ticket.items));
+                                                                setActiveDiscount(hydrateSavedDiscount(ticket));
                                                                 if(ticket.dining_option_id) {
                                                                     const opt = diningOptions.find(d => d.id === ticket.dining_option_id);
                                                                     if(opt) setSelectedDiningOption(opt);
@@ -1754,7 +2515,7 @@ export default function PosTerminal() {
                         <div className="flex gap-3">
                             <button 
                                 onClick={() => {
-                                    removeFromCart(editingCartItem.id);
+                                    removeFromCart(editingCartItem.cartItemId || editingCartItem.id);
                                     setEditingCartItem(null);
                                 }}
                                 className="flex-1 bg-red-500/10 border border-red-500/20 text-red-400 font-bold py-3 rounded-lg hover:bg-red-500/20 transition-colors uppercase tracking-wider text-sm flex items-center justify-center gap-2"
@@ -1767,10 +2528,10 @@ export default function PosTerminal() {
                                     let finalQty = parseInt(editingCartItem.tempQty);
                                     if (isNaN(finalQty) || finalQty < 1) finalQty = 1;
                                     const maxQty = Math.floor(parseFloat(editingCartItem.in_stock || 0));
-                                    if (finalQty > maxQty) finalQty = maxQty;
+                                    if (editingCartItem.in_stock && finalQty > maxQty) finalQty = maxQty;
                                     
                                     setCart(prev => prev.map(ci => 
-                                        ci.id === editingCartItem.id 
+                                        (ci.cartItemId || ci.id) === (editingCartItem.cartItemId || editingCartItem.id) 
                                             ? { ...ci, quantity: finalQty, comment: editingCartItem.tempComment.trim() || undefined }
                                             : ci
                                     ));
@@ -1809,20 +2570,23 @@ export default function PosTerminal() {
                                 Cancel
                             </button>
                             <button 
-                                onClick={async () => {
+                                onClick={() => {
                                     if (activeOpenTicket) {
-                                        // Void the ticket in backend
-                                        try {
-                                            await fetch(`/api/orders/${activeOpenTicket.id}`, {
-                                                method: 'DELETE'
-                                            });
-                                        } catch(e) { console.error(e); }
+                                        setIsConfirmClearOpen(false);
+                                        setVoidAuthModal({
+                                            open: true,
+                                            ticketId: activeOpenTicket.id,
+                                            ticketIds: [activeOpenTicket.id],
+                                            reason: '',
+                                            manager_pin: '',
+                                            error: ''
+                                        });
+                                        return;
                                     }
-                                    clearCart(); 
-                                    setActiveOpenTicket(null); 
+                                    clearCart();
+                                    setActiveOpenTicket(null);
                                     setIsConfirmClearOpen(false);
-                                    fetchOpenTicketsData();
-                                    showToast(activeOpenTicket ? 'Ticket voided' : 'Order cleared');
+                                    showToast('Order cleared');
                                 }}
                                 className="flex-1 bg-red-500 hover:bg-red-600 text-white font-bold py-3 rounded-lg transition-colors uppercase tracking-wider text-sm"
                             >
@@ -1832,6 +2596,46 @@ export default function PosTerminal() {
                     </div>
                 </div>
             )}
+
+            {/* Confirm Reload / Unsaved Items Modal */}
+            {isConfirmReloadOpen && (
+                <div className="absolute inset-0 bg-black/75 backdrop-blur-md z-[80] flex items-center justify-center p-4">
+                    <div className="bg-[#1f2024] border border-butterscotch/30 rounded-2xl w-full max-w-sm shadow-2xl p-6 flex flex-col items-center gap-4 animate-in fade-in zoom-in-95 duration-200">
+                        <div className="w-16 h-16 rounded-2xl bg-butterscotch/15 border border-butterscotch/30 text-butterscotch flex items-center justify-center shadow-lg shadow-butterscotch/10">
+                            <AlertCircle size={32} />
+                        </div>
+                        <div className="text-center">
+                            <h3 className="text-white text-lg font-black tracking-wide uppercase">
+                                Unsaved Ticket Changes
+                            </h3>
+                            <p className="text-gray-400 text-xs mt-2 leading-relaxed">
+                                You currently have <span className="text-butterscotch font-bold">{cart.length} item{cart.length > 1 ? 's' : ''}</span> in the active order that have not been saved or charged.
+                            </p>
+                            <p className="text-gray-500 text-[11px] mt-1">
+                                Reloading the application now will discard these items.
+                            </p>
+                        </div>
+                        <div className="flex gap-3 w-full mt-3">
+                            <button 
+                                onClick={() => setIsConfirmReloadOpen(false)}
+                                className="flex-1 bg-white/5 hover:bg-white/10 border border-white/10 text-gray-200 font-bold py-3.5 rounded-xl transition-all uppercase tracking-wider text-xs active:scale-95 cursor-pointer"
+                            >
+                                Stay on Ticket
+                            </button>
+                            <button 
+                                onClick={() => {
+                                    window.removeEventListener('beforeunload', () => {});
+                                    window.location.reload();
+                                }}
+                                className="flex-1 bg-gradient-to-r from-red-500 to-rose-600 hover:from-red-600 hover:to-rose-700 text-white font-bold py-3.5 rounded-xl transition-all shadow-lg shadow-red-500/20 uppercase tracking-wider text-xs active:scale-95 cursor-pointer"
+                            >
+                                Discard & Reload
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
 
             {/* Edit Ticket Modal */}
             {isEditTicketOpen && activeOpenTicket && (
@@ -1902,6 +2706,7 @@ export default function PosTerminal() {
                                                 total_amount: total,
                                                 dining_option_id: selectedDiningOption?.id || null,
                                                 discount_id: activeDiscount ? activeDiscount.id : null,
+                                                discount_name: activeDiscount?.name || null,
                                                 discount_amount: discountAmount
                                             })
                                         });
@@ -1936,13 +2741,28 @@ export default function PosTerminal() {
                 activeGridSlot={activeGridSlot}
                 posPages={posPages}
                 setPosPages={setPosPages}
+                branchId={cashier?.activeBranch?.id || null}
+                posDeviceId={localStorage.getItem('pos_device_id') || null}
             />
 
             {/* Split Ticket Modal */}
             <SplitTicketModal
                 isOpen={isSplitTicketModalOpen}
                 onClose={() => setIsSplitTicketModalOpen(false)}
-                originalTicket={activeOpenTicket ? { ...activeOpenTicket, items: cart } : (cart.length > 0 ? { id: null, ticket_name: 'Current Order', items: cart } : null)}
+                originalTicket={activeOpenTicket ? { ...activeOpenTicket, items: cart } : (cart.length > 0 ? {
+                    id: null,
+                    ticket_name: 'Current Order',
+                    items: cart,
+                    branch_id: cashier?.activeBranch?.id || null,
+                    pos_device_id: localStorage.getItem('pos_device_id') || null,
+                    customer_id: cartCustomer?.id || null,
+                    dining_option_id: selectedDiningOption?.id || null,
+                    discount_id: activeDiscount?.id || null,
+                    discount_name: activeDiscount?.name || null,
+                    discount_amount: discountAmount,
+                    total_amount: total,
+                    pax: 1
+                } : null)}
                 showToast={showToast}
                 openTicketsConfig={openTicketsConfig}
                 openTicketsList={openTicketsList}
@@ -1962,14 +2782,38 @@ export default function PosTerminal() {
                     openTicketsList={openTicketsList}
                     onSelectTable={(table, area) => {
                         setIsTableSelectorModalOpen(false);
+                        const existingTickets = (openTicketsList || []).filter(ot => ot.table_id === table.id);
                         if (cart.length > 0) {
-                            setTicketNamePrompt({ 
-                                tableId: table.id, 
-                                tableName: table.combinedName || table.name, 
-                                capacity: table.totalCapacity || table.capacity || 4 
-                            });
+                            if (activeOpenTicket) {
+                                if (existingTickets.length > 0 && !canExecuteMoveOrMerge({ confirmed: window.confirm(`Move ticket to occupied table ${table.combinedName || table.name}?`) })) {
+                                    return;
+                                }
+                                // If the ticket was already saved with a name, map directly to this table!
+                                handleSaveTicket(activeOpenTicket.ticket_name, table.id, activeOpenTicket.pax || 1);
+                            } else {
+                                if (existingTickets.length > 0) {
+                                    const decision = resolveOccupiedTableAction({
+                                        cartLength: cart.length,
+                                        existingTickets,
+                                        choice: window.confirm(`Table ${table.combinedName || table.name} already has an open ticket. Add to existing ticket? (Cancel to abort)`) ? 'add_to_existing' : 'cancel'
+                                    });
+                                    if (decision.action === 'cancel') return;
+                                    if (decision.action === 'merge_into_existing') {
+                                        const targetTicket = existingTickets.find(t => t.id === decision.ticketId) || existingTickets[0];
+                                        const mergedItems = [...(targetTicket.items || []), ...cart];
+                                        setActiveOpenTicket(targetTicket);
+                                        setCart(mergedItems);
+                                        showToast(`Added items to ${targetTicket.ticket_name || `Ticket #${targetTicket.id}`}`);
+                                        return;
+                                    }
+                                }
+                                setTicketNamePrompt({ 
+                                    tableId: table.id, 
+                                    tableName: table.combinedName || table.name, 
+                                    capacity: table.totalCapacity || table.capacity || 4 
+                                });
+                            }
                         } else {
-                            const existingTickets = openTicketsList.filter(ot => ot.table_id === table.id);
                             setActiveTablePreview({
                                 table,
                                 area,
@@ -2060,7 +2904,7 @@ export default function PosTerminal() {
                                                         onClick={() => {
                                                             // Load into POS directly from the ticket object
                                                             setActiveOpenTicket(ticket);
-                                                            setCart(ticket.items ? ticket.items.map(item => ({...item, quantity: parseFloat(item.quantity), in_stock: 999})) : []);
+                                                            setCart(ticket.items ? hydrateTicketItems(ticket.items.map(item => ({...item, quantity: parseFloat(item.quantity)}))) : []);
                                                             if (ticket.customer_id) {
                                                                 setCartCustomer({
                                                                     id: ticket.customer_id,
@@ -2069,12 +2913,7 @@ export default function PosTerminal() {
                                                             } else {
                                                                 setCartCustomer(null);
                                                             }
-                                                            setActiveDiscount(ticket.discount_id ? {
-                                                                id: ticket.discount_id,
-                                                                name: ticket.discount_name,
-                                                                type: ticket.discount_type,
-                                                                value: ticket.discount_value
-                                                            } : null);
+                                                            setActiveDiscount(hydrateSavedDiscount(ticket));
                                                             if(ticket.dining_option_id) {
                                                                 const opt = diningOptions.find(d => d.id === ticket.dining_option_id);
                                                                 if(opt) setSelectedDiningOption(opt);
@@ -2115,6 +2954,26 @@ export default function PosTerminal() {
                     </div>
                 </div>
             )}
+
+            {/* Ticket Save Print Checker Modal */}
+            <TicketSavePrintModal
+                isOpen={ticketSavePrintModal.isOpen}
+                onClose={() => setTicketSavePrintModal(prev => ({ ...prev, isOpen: false }))}
+                ticketDetails={ticketSavePrintModal.ticketDetails}
+                initialStatus={ticketSavePrintModal.initialStatus}
+            />
+
+            {/* Product Options Modal (Modifiers & Variants) */}
+            <ProductOptionsModal
+                isOpen={!!selectedProductForOptions || !!editingCustomItem}
+                product={editingCustomItem ? editingCustomItem.product : selectedProductForOptions}
+                initialItem={editingCustomItem ? editingCustomItem.item : null}
+                isEdit={!!editingCustomItem}
+                availableDiscounts={availableDiscounts}
+                onClose={() => { setSelectedProductForOptions(null); setEditingCustomItem(null); }}
+                onAddToCart={editingCustomItem ? handleReplaceCustomizedItem : handleAddCustomizedItem}
+            />
         </div>
+        </PullToRefresh>
     );
 };

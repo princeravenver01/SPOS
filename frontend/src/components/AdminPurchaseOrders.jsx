@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { PackageSearch, Plus, X, Edit2, Trash2, CheckCircle, Search, Download, ChevronDown, Mail, ArrowLeft, Loader2, AlertTriangle } from 'lucide-react';
+import { PackageSearch, Plus, X, Edit2, Trash2, CheckCircle, Search, Download, ChevronDown, Mail, ArrowLeft, Loader2, AlertTriangle, FileText } from 'lucide-react';
 import AdminLayout from './AdminLayout';
+import { exportToCSV, printReportPDF } from '../utils/exportUtils';
 
 export default function AdminPurchaseOrders() {
     const [purchaseOrders, setPurchaseOrders] = useState([]);
@@ -29,6 +30,7 @@ export default function AdminPurchaseOrders() {
     // Toast and Modal State
     const [toast, setToast] = useState(null);
     const [deleteModal, setDeleteModal] = useState(null);
+    const [branchChangeConfirm, setBranchChangeConfirm] = useState(null); // { targetBranchId }
 
     const showToast = (type, message) => {
         setToast({ type, message });
@@ -115,6 +117,8 @@ export default function AdminPurchaseOrders() {
             setReceiveData(po.items.map(item => ({
                 id: item.id,
                 product_id: item.product_id,
+                variant_id: item.variant_id || null,
+                modifier_option_id: item.modifier_option_id || null,
                 name: item.product_name,
                 sku: item.sku,
                 ordered: item.quantity,
@@ -158,6 +162,8 @@ export default function AdminPurchaseOrders() {
             const itemsToReceive = receiveData.filter(item => item.to_receive > 0).map(item => ({
                 id: item.id,
                 product_id: item.product_id,
+                variant_id: item.variant_id || null,
+                modifier_option_id: item.modifier_option_id || null,
                 receive_qty: parseInt(item.to_receive) || 0
             }));
             
@@ -215,27 +221,41 @@ export default function AdminPurchaseOrders() {
     };
 
     const addProductToPo = async (product) => {
+        if (!formPo.branch_id) {
+            showToast('error', 'Please select a destination branch first.');
+            return;
+        }
+
         // Fetch incoming count for this product just for display in form
         let incoming = 0;
         try {
             const res = await fetch(`/api/purchase-orders`);
             const allPos = await res.json();
-            for(let p of allPos) {
-                if(p.status === 'Pending' || p.status === 'Partially Received') {
+            for (let p of allPos) {
+                if (p.status === 'Pending' || p.status === 'Partially Received') {
                     const single = await fetchSinglePo(p.id);
-                    const item = single.items.find(i => i.product_id === product.id);
-                    if(item) {
+                    const item = single.items.find(i => {
+                        if (product.variant_id) return i.variant_id === product.variant_id;
+                        if (product.modifier_option_id) return i.modifier_option_id === product.modifier_option_id;
+                        return i.product_id === product.product_id && !i.variant_id && !i.modifier_option_id;
+                    });
+                    if (item) {
                         incoming += (item.quantity - item.received);
                     }
                 }
             }
         } catch(e) {}
 
+        const currentStockVal = product.in_stock !== undefined ? product.in_stock : (product.stock || 0);
+
         const newItem = {
-            product_id: product.id,
+            product_id: product.product_id || product.id,
+            variant_id: product.variant_id || null,
+            modifier_option_id: product.modifier_option_id || null,
             product_name: product.name,
+            item_display_name: product.name,
             sku: product.sku,
-            current_stock: product.stock,
+            current_stock: currentStockVal,
             incoming_stock: incoming,
             quantity: 1,
             cost: product.cost || 0,
@@ -276,7 +296,133 @@ export default function AdminPurchaseOrders() {
         setFormPo({ ...formPo, items, total_amount: total });
     };
 
-    const filteredProducts = products.filter(p => p.name.toLowerCase().includes(productSearch.toLowerCase()) || (p.sku && p.sku.toLowerCase().includes(productSearch.toLowerCase())));
+    const handleBranchChange = (newBranchId) => {
+        // If there are already items added, prompt the user before changing or deselecting
+        if (formPo.items && formPo.items.length > 0 && String(newBranchId) !== String(formPo.branch_id)) {
+            setBranchChangeConfirm({ targetBranchId: newBranchId });
+            return;
+        }
+
+        applyBranchChange(newBranchId);
+    };
+
+    const applyBranchChange = (newBranchId) => {
+        // If deselecting branch or changing branch, remove items added
+        const shouldClearItems = !newBranchId || (formPo.branch_id && String(newBranchId) !== String(formPo.branch_id));
+        setFormPo({
+            ...formPo,
+            branch_id: newBranchId,
+            items: shouldClearItems ? [] : formPo.items,
+            total_amount: shouldClearItems ? 0 : formPo.total_amount
+        });
+        setProductSearch('');
+        setBranchChangeConfirm(null);
+    };
+
+    const filteredProducts = React.useMemo(() => {
+        if (!formPo.branch_id) return [];
+        const items = [];
+
+        products.filter(p => String(p.branch_id) === String(formPo.branch_id)).forEach(p => {
+            // 1. If product has variants, add each variant: "Burger [Large]"
+            if (p.hasVariants && Array.isArray(p.generatedVariants) && p.generatedVariants.length > 0) {
+                p.generatedVariants.forEach(v => {
+                    items.push({
+                        id: `v-${v.id}`,
+                        product_id: p.id,
+                        variant_id: v.id,
+                        modifier_option_id: null,
+                        name: `${p.name} [${v.name}]`,
+                        sku: v.sku || p.sku || '',
+                        in_stock: v.stock !== undefined ? v.stock : 0,
+                        cost: p.cost || 0
+                    });
+                });
+            } else {
+                // Base product
+                items.push({
+                    id: `p-${p.id}`,
+                    product_id: p.id,
+                    variant_id: null,
+                    modifier_option_id: null,
+                    name: p.name,
+                    sku: p.sku || '',
+                    in_stock: p.in_stock || 0,
+                    cost: p.cost || 0
+                });
+            }
+
+            // 2. If product has modifiers, add each modifier option: "Toppings [Sprinkles]"
+            if (Array.isArray(p.modifiers) && p.modifiers.length > 0) {
+                p.modifiers.forEach(mod => {
+                    if (Array.isArray(mod.options)) {
+                        mod.options.forEach(opt => {
+                            const modKey = `m-${opt.id}`;
+                            // avoid duplicate if multiple products share modifier
+                            if (!items.some(it => it.id === modKey)) {
+                                items.push({
+                                    id: modKey,
+                                    product_id: p.id,
+                                    variant_id: null,
+                                    modifier_option_id: opt.id,
+                                    name: `${mod.name} [${opt.name}]`,
+                                    sku: opt.sku || '',
+                                    in_stock: opt.in_stock || 0,
+                                    cost: opt.cost || opt.price || 0
+                                });
+                            }
+                        });
+                    }
+                });
+            }
+        });
+
+        if (!productSearch.trim()) return items;
+        const q = productSearch.toLowerCase();
+        return items.filter(it => 
+            it.name.toLowerCase().includes(q) || 
+            (it.sku && it.sku.toLowerCase().includes(q))
+        );
+    }, [products, formPo.branch_id, productSearch]);
+
+    const handleExportPoExcel = () => {
+        if (!currentPo) return;
+        const filename = `Purchase_Order_${currentPo.po_number || currentPo.id}`;
+        exportToCSV(filename, [
+            { label: 'Item Name', key: 'product_name' },
+            { label: 'SKU', key: 'sku' },
+            { label: 'Quantity Ordered', key: 'quantity' },
+            { label: 'Purchase Cost (PHP)', key: 'cost', format: v => Number(v || 0).toFixed(2) },
+            { label: 'Total Amount (PHP)', key: 'amount', format: v => Number(v || 0).toFixed(2) }
+        ], currentPo.items || []);
+    };
+
+    const handlePrintPoPDF = () => {
+        if (!currentPo) return;
+        printReportPDF({
+            title: `Purchase Order: ${currentPo.po_number}`,
+            subtitle: `Supplier: ${currentPo.supplier_name || 'N/A'} | Branch: ${currentPo.branch_name || 'N/A'}`,
+            metadata: [
+                { label: 'PO Number', value: currentPo.po_number },
+                { label: 'Status', value: currentPo.status },
+                { label: 'Date', value: currentPo.po_date ? new Date(currentPo.po_date).toLocaleDateString('en-GB') : '-' },
+                { label: 'Expected Delivery', value: currentPo.expected_on ? new Date(currentPo.expected_on).toLocaleDateString('en-GB') : '-' },
+                { label: 'Supplier', value: currentPo.supplier_name || '-' },
+                { label: 'Destination Branch', value: currentPo.branch_name || '-' }
+            ],
+            columns: [
+                { label: 'Product / Item', key: 'product_name' },
+                { label: 'SKU', key: 'sku' },
+                { label: 'Ordered', key: 'quantity', align: 'center' },
+                { label: 'Unit Cost', key: 'cost', align: 'right', format: v => `PHP ${Number(v || 0).toFixed(2)}` },
+                { label: 'Subtotal', key: 'amount', align: 'right', format: v => `PHP ${Number(v || 0).toFixed(2)}` }
+            ],
+            rows: currentPo.items || [],
+            totals: [
+                { label: 'Total Purchase Order Amount', value: `PHP ${Number(currentPo.total_amount || 0).toFixed(2)}`, isBold: true }
+            ]
+        });
+    };
 
     return (
         <AdminLayout>
@@ -393,7 +539,20 @@ export default function AdminPurchaseOrders() {
                                 <button onClick={() => setView('list')} className="text-gray-400 font-semibold hover:text-white transition-colors flex items-center gap-2 uppercase text-sm">
                                     <ArrowLeft size={16}/> Purchase orders
                                 </button>
-                                <div className="flex items-center gap-6">
+                                <div className="flex items-center gap-4">
+                                    <button 
+                                        onClick={handleExportPoExcel} 
+                                        className="flex items-center gap-1.5 px-3 py-1.5 bg-[#107c41]/20 hover:bg-[#107c41]/30 border border-[#107c41]/40 text-[#2dd4bf] rounded-lg text-xs font-semibold uppercase tracking-wider transition-colors"
+                                    >
+                                        <Download size={14}/> Excel
+                                    </button>
+                                    <button 
+                                        onClick={handlePrintPoPDF} 
+                                        className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 rounded-lg text-xs font-semibold uppercase tracking-wider transition-colors"
+                                    >
+                                        <FileText size={14}/> PDF
+                                    </button>
+
                                     {currentPo.status !== 'Draft' && currentPo.status !== 'Closed' && (
                                         <button onClick={() => handleOpenReceive(currentPo.id)} className="text-xs font-bold text-gray-400 hover:text-white uppercase tracking-wider">Receive</button>
                                     )}
@@ -515,7 +674,7 @@ export default function AdminPurchaseOrders() {
                                     </div>
                                     <div>
                                         <label className="block text-gray-400 font-medium mb-1">Destination branch</label>
-                                        <select value={formPo.branch_id} onChange={e=>setFormPo({...formPo, branch_id: e.target.value})} className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch transition-colors appearance-none">
+                                        <select value={formPo.branch_id} onChange={e=>handleBranchChange(e.target.value)} className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch transition-colors appearance-none">
                                             <option value="" className="text-gray-900">Select a branch</option>
                                             {branches.map(b => <option key={b.id} value={b.id} className="text-gray-900">{b.name}</option>)}
                                         </select>
@@ -540,16 +699,34 @@ export default function AdminPurchaseOrders() {
     
                                 <div className="relative mb-6">
                                     <Search className="absolute left-3 top-3 text-gray-400" size={18} />
-                                    <input type="text" value={productSearch} onChange={e=>setProductSearch(e.target.value)} placeholder="Search item" className="w-full bg-black/20 border border-white/10 rounded-lg focus:border-butterscotch py-3 pl-10 pr-4 outline-none text-sm text-white" />
+                                    <input 
+                                        type="text" 
+                                        value={productSearch} 
+                                        onChange={e=>setProductSearch(e.target.value)} 
+                                        placeholder={formPo.branch_id ? "Search item by name or SKU" : "⚠️ Please select a Destination branch above first"} 
+                                        disabled={!formPo.branch_id}
+                                        className={`w-full bg-black/20 border rounded-lg py-3 pl-10 pr-4 outline-none text-sm text-white transition-colors ${!formPo.branch_id ? 'border-amber-500/30 opacity-60 cursor-not-allowed placeholder-amber-400/80' : 'border-white/10 focus:border-butterscotch'}`} 
+                                    />
                                     
-                                    {productSearch && (
+                                    {productSearch && formPo.branch_id && (
                                         <div className="absolute top-full left-0 right-0 bg-[#1e1e1e] border border-white/10 rounded-lg shadow-2xl mt-1 z-30 max-h-60 overflow-y-auto">
                                             {filteredProducts.map(p => (
-                                                <div key={p.id} onClick={() => addProductToPo(p)} className="p-3 hover:bg-white/10 cursor-pointer border-b border-white/5 flex justify-between">
-                                                    <span>{p.name} <span className="text-xs text-gray-400 ml-2">{p.sku}</span></span>
-                                                    <span className="text-gray-400 text-xs">Cost: {p.cost}</span>
+                                                <div key={p.id} onClick={() => addProductToPo(p)} className="p-3 hover:bg-white/10 cursor-pointer border-b border-white/5 flex justify-between items-center">
+                                                    <div>
+                                                        <span className="font-medium text-white">{p.name}</span>
+                                                        <span className="text-xs text-gray-400 ml-2">SKU: {p.sku || '-'}</span>
+                                                    </div>
+                                                    <div className="text-right">
+                                                        <span className="text-butterscotch text-xs font-semibold mr-3">Stock: {p.in_stock || 0}</span>
+                                                        <span className="text-gray-400 text-xs">Cost: ₱{parseFloat(p.cost || 0).toFixed(2)}</span>
+                                                    </div>
                                                 </div>
                                             ))}
+                                            {filteredProducts.length === 0 && (
+                                                <div className="p-4 text-center text-xs text-gray-400">
+                                                    No products found for this branch.
+                                                </div>
+                                            )}
                                         </div>
                                     )}
                                 </div>
@@ -679,7 +856,7 @@ export default function AdminPurchaseOrders() {
                 {/* Delete Modal */}
                 {deleteModal && (
                     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center animate-fade-in">
-                        <div className="bg-[#1a1f2e] border border-white/10 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-fade-in-up">
+                        <div className="bg-charcoal border border-white/10 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-fade-in-up">
                             <div className="flex items-center gap-4 mb-4 text-red-400">
                                 <div className="p-3 bg-red-500/20 rounded-full">
                                     <AlertTriangle size={24} />
@@ -692,6 +869,39 @@ export default function AdminPurchaseOrders() {
                             <div className="flex justify-end gap-3">
                                 <button onClick={() => setDeleteModal(null)} className="px-5 py-2.5 rounded-xl text-white font-medium hover:bg-white/10 transition-colors">Cancel</button>
                                 <button onClick={confirmDelete} className="px-5 py-2.5 rounded-xl bg-red-500 text-white font-bold hover:bg-red-600 transition-colors shadow-[0_0_15px_rgba(239,68,68,0.3)]">Delete PO</button>
+                            </div>
+                        </div>
+                    </div>
+                )}
+
+                {/* Branch Change Confirmation Modal */}
+                {branchChangeConfirm && (
+                    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center animate-fade-in">
+                        <div className="bg-charcoal border border-white/10 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-fade-in-up">
+                            <div className="flex items-center gap-4 mb-4 text-amber-400">
+                                <div className="p-3 bg-amber-500/20 rounded-full">
+                                    <AlertTriangle size={24} />
+                                </div>
+                                <h3 className="text-xl font-bold text-white">Change Destination Branch?</h3>
+                            </div>
+                            <p className="text-gray-300 mb-6 text-sm leading-relaxed">
+                                Changing or deselecting the Destination Branch will <strong className="text-white">remove all {formPo.items?.length || 0} currently added items</strong> from this purchase order. Are you sure you want to proceed?
+                            </p>
+                            <div className="flex justify-end gap-3">
+                                <button 
+                                    type="button"
+                                    onClick={() => setBranchChangeConfirm(null)} 
+                                    className="px-5 py-2.5 rounded-xl text-gray-300 font-medium hover:bg-white/10 transition-colors"
+                                >
+                                    Cancel
+                                </button>
+                                <button 
+                                    type="button"
+                                    onClick={() => applyBranchChange(branchChangeConfirm.targetBranchId)} 
+                                    className="px-5 py-2.5 rounded-xl bg-butterscotch hover:bg-butterscotch/90 text-charcoal font-bold transition-colors shadow-[0_0_15px_rgba(251,189,5,0.2)]"
+                                >
+                                    Yes, Remove Items
+                                </button>
                             </div>
                         </div>
                     </div>

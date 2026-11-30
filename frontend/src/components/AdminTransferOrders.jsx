@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { PackageSearch, Plus, X, Edit2, Trash2, CheckCircle, Search, Download, ChevronDown, ArrowLeft, Loader2, AlertTriangle } from 'lucide-react';
+import { PackageSearch, Plus, X, Edit2, Trash2, CheckCircle, Search, Download, ChevronDown, ArrowLeft, Loader2, AlertTriangle, FileText } from 'lucide-react';
 import AdminLayout from './AdminLayout';
+import { exportToCSV, printReportPDF } from '../utils/exportUtils';
 
 export default function AdminTransferOrders() {
     const [transferOrders, setTransferOrders] = useState([]);
@@ -24,6 +25,7 @@ export default function AdminTransferOrders() {
     const [isSending, setIsSending] = useState(false);
     const [toast, setToast] = useState(null);
     const [deleteModal, setDeleteModal] = useState(null);
+    const [branchChangeConfirm, setBranchChangeConfirm] = useState(null); // { field: 'source_branch_id' | 'dest_branch_id', targetBranchId, fieldLabel }
 
     const showToast = (type, message) => {
         setToast({ type, message });
@@ -242,8 +244,67 @@ export default function AdminTransferOrders() {
         setFormTo({ ...formTo, items: newItems });
     };
 
-    // Filter products for the search dropdown based on selected Source Branch
-    const availableSourceProducts = products.filter(p => p.branch_id == formTo.source_branch_id && p.name.toLowerCase().includes(productSearch.toLowerCase()));
+    const handleBranchChange = (field, newBranchId) => {
+        const fieldLabel = field === 'source_branch_id' ? 'Source Branch' : 'Destination Branch';
+        // If items are already added, prompt before changing or deselecting
+        if (formTo.items && formTo.items.length > 0 && String(newBranchId) !== String(formTo[field])) {
+            setBranchChangeConfirm({ field, targetBranchId: newBranchId, fieldLabel });
+            return;
+        }
+
+        applyBranchChange(field, newBranchId);
+    };
+
+    const applyBranchChange = (field, newBranchId) => {
+        const shouldClearItems = !newBranchId || (formTo[field] && String(newBranchId) !== String(formTo[field]));
+        setFormTo({
+            ...formTo,
+            [field]: newBranchId,
+            items: shouldClearItems ? [] : formTo.items
+        });
+        setProductSearch('');
+        setBranchChangeConfirm(null);
+    };
+
+    // Filter products for search dropdown: ONLY enabled when BOTH source and destination branches are selected
+    const availableSourceProducts = (formTo.source_branch_id && formTo.dest_branch_id)
+        ? products.filter(p => String(p.branch_id) === String(formTo.source_branch_id) && p.name.toLowerCase().includes(productSearch.toLowerCase()))
+        : [];
+
+    const handleExportToExcel = () => {
+        if (!currentTo) return;
+        const filename = `Transfer_Order_${currentTo.to_number || currentTo.id}`;
+        exportToCSV(filename, [
+            { label: 'Item Name', key: 'product_name' },
+            { label: 'SKU', key: 'sku' },
+            { label: 'Quantity Transferred', key: 'quantity' }
+        ], currentTo.items || []);
+    };
+
+    const handlePrintToPDF = () => {
+        if (!currentTo) return;
+        printReportPDF({
+            title: `Transfer Order: ${currentTo.to_number}`,
+            subtitle: `Source: ${currentTo.source_branch_name || 'N/A'} -> Destination: ${currentTo.dest_branch_name || 'N/A'}`,
+            metadata: [
+                { label: 'TO Number', value: currentTo.to_number },
+                { label: 'Status', value: currentTo.status },
+                { label: 'Date', value: currentTo.to_date ? new Date(currentTo.to_date).toLocaleDateString('en-GB') : '-' },
+                { label: 'Source Branch', value: currentTo.source_branch_name || '-' },
+                { label: 'Destination Branch', value: currentTo.dest_branch_name || '-' },
+                { label: 'Notes', value: currentTo.notes || 'None' }
+            ],
+            columns: [
+                { label: 'Product / Item', key: 'product_name' },
+                { label: 'SKU', key: 'sku' },
+                { label: 'Quantity', key: 'quantity', align: 'center' }
+            ],
+            rows: currentTo.items || [],
+            totals: [
+                { label: 'Total Units Transferred', value: `${currentTo.total_ordered || 0} units`, isBold: true }
+            ]
+        });
+    };
 
     return (
         <AdminLayout>
@@ -354,7 +415,20 @@ export default function AdminTransferOrders() {
                                 <button onClick={() => setView('list')} className="text-gray-400 font-semibold hover:text-white transition-colors flex items-center gap-2 uppercase text-sm">
                                     <ArrowLeft size={16}/> Transfer orders
                                 </button>
-                                <div className="flex items-center gap-6">
+                                <div className="flex items-center gap-4">
+                                    <button 
+                                        onClick={handleExportToExcel} 
+                                        className="flex items-center gap-1.5 px-3 py-1.5 bg-[#107c41]/20 hover:bg-[#107c41]/30 border border-[#107c41]/40 text-[#2dd4bf] rounded-lg text-xs font-semibold uppercase tracking-wider transition-colors"
+                                    >
+                                        <Download size={14}/> Excel
+                                    </button>
+                                    <button 
+                                        onClick={handlePrintToPDF} 
+                                        className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 rounded-lg text-xs font-semibold uppercase tracking-wider transition-colors"
+                                    >
+                                        <FileText size={14}/> PDF
+                                    </button>
+
                                     {currentTo.status !== 'Draft' && currentTo.status !== 'Transferred' && (
                                         <button onClick={() => handleOpenReceive(currentTo.id)} className="text-xs font-bold text-gray-400 hover:text-white uppercase tracking-wider">Receive</button>
                                     )}
@@ -459,14 +533,14 @@ export default function AdminTransferOrders() {
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-x-12 gap-y-6 mb-10">
                                     <div>
                                         <label className="block text-gray-400 font-medium mb-1">Source branch</label>
-                                        <select value={formTo.source_branch_id} onChange={e=>setFormTo({...formTo, source_branch_id: e.target.value})} className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch transition-colors appearance-none">
+                                        <select value={formTo.source_branch_id} onChange={e=>handleBranchChange('source_branch_id', e.target.value)} className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch transition-colors appearance-none">
                                             <option value="" className="text-gray-900">Select a branch</option>
                                             {branches.map(b => <option key={b.id} value={b.id} className="text-gray-900">{b.name}</option>)}
                                         </select>
                                     </div>
                                     <div>
                                         <label className="block text-gray-400 font-medium mb-1">Destination branch</label>
-                                        <select value={formTo.dest_branch_id} onChange={e=>setFormTo({...formTo, dest_branch_id: e.target.value})} className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch transition-colors appearance-none">
+                                        <select value={formTo.dest_branch_id} onChange={e=>handleBranchChange('dest_branch_id', e.target.value)} className="w-full bg-black/20 border border-white/10 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-butterscotch transition-colors appearance-none">
                                             <option value="" className="text-gray-900">Select a branch</option>
                                             {branches.filter(b => b.id != formTo.source_branch_id).map(b => <option key={b.id} value={b.id} className="text-gray-900">{b.name}</option>)}
                                         </select>
@@ -511,20 +585,37 @@ export default function AdminTransferOrders() {
                                                     </td>
                                                 </tr>
                                             ))}
+                                            {formTo.items.length === 0 && (
+                                                <tr>
+                                                    <td colSpan="5" className="px-6 py-8 text-center text-gray-500">
+                                                        {!formTo.source_branch_id || !formTo.dest_branch_id 
+                                                            ? "Please select both Source and Destination branches above to begin adding items"
+                                                            : "Search and add items to transfer below"}
+                                                    </td>
+                                                </tr>
+                                            )}
                                         </tbody>
                                     </table>
                                     
                                     {/* Search input attached to bottom of table */}
                                     <div className="relative p-2 bg-black/40">
-                                        <div className="flex items-center gap-2 px-4 py-2 border border-white/10 rounded-lg bg-black/20 focus-within:border-butterscotch transition-colors">
-                                            <Search size={16} className="text-gray-500" />
+                                        <div className={`flex items-center gap-2 px-4 py-2 border rounded-lg bg-black/20 transition-colors ${(!formTo.source_branch_id || !formTo.dest_branch_id) ? 'border-amber-500/30 opacity-60' : 'border-white/10 focus-within:border-butterscotch'}`}>
+                                            <Search size={16} className={(!formTo.source_branch_id || !formTo.dest_branch_id) ? "text-amber-400" : "text-gray-500"} />
                                             <input 
                                                 type="text" 
-                                                disabled={!formTo.source_branch_id}
-                                                placeholder={formTo.source_branch_id ? "Search item by name in source branch..." : "Select source branch first to add items..."}
+                                                disabled={!formTo.source_branch_id || !formTo.dest_branch_id}
+                                                placeholder={
+                                                    !formTo.source_branch_id && !formTo.dest_branch_id
+                                                        ? "⚠️ Select source and destination branches first..."
+                                                        : !formTo.source_branch_id
+                                                        ? "⚠️ Select source branch first..."
+                                                        : !formTo.dest_branch_id
+                                                        ? "⚠️ Select destination branch first..."
+                                                        : "Search item by name in source branch..."
+                                                }
                                                 value={productSearch}
                                                 onChange={e=>setProductSearch(e.target.value)}
-                                                className="bg-transparent border-none focus:outline-none text-white w-full text-sm"
+                                                className="bg-transparent border-none focus:outline-none text-white w-full text-sm disabled:cursor-not-allowed placeholder-gray-400"
                                             />
                                         </div>
                                         {/* Dropdown for search */}
@@ -618,7 +709,7 @@ export default function AdminTransferOrders() {
                 {/* Delete Modal */}
                 {deleteModal && (
                     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center animate-fade-in">
-                        <div className="bg-[#1a1f2e] border border-white/10 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-fade-in-up">
+                        <div className="bg-charcoal border border-white/10 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-fade-in-up">
                             <div className="flex items-center gap-4 mb-4 text-red-400">
                                 <div className="p-3 bg-red-500/20 rounded-full">
                                     <AlertTriangle size={24} />
@@ -631,6 +722,39 @@ export default function AdminTransferOrders() {
                             <div className="flex justify-end gap-3">
                                 <button onClick={() => setDeleteModal(null)} className="px-5 py-2.5 rounded-xl text-white font-medium hover:bg-white/10 transition-colors">Cancel</button>
                                 <button onClick={confirmDelete} className="px-5 py-2.5 rounded-xl bg-red-500 text-white font-bold hover:bg-red-600 transition-colors shadow-[0_0_15px_rgba(239,68,68,0.3)]">Delete TO</button>
+                            </div>
+                        </div>
+                    </div>
+                )}
+
+                {/* Branch Change Confirmation Modal */}
+                {branchChangeConfirm && (
+                    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center animate-fade-in">
+                        <div className="bg-charcoal border border-white/10 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-fade-in-up">
+                            <div className="flex items-center gap-4 mb-4 text-amber-400">
+                                <div className="p-3 bg-amber-500/20 rounded-full">
+                                    <AlertTriangle size={24} />
+                                </div>
+                                <h3 className="text-xl font-bold text-white">Change {branchChangeConfirm.fieldLabel}?</h3>
+                            </div>
+                            <p className="text-gray-300 mb-6 text-sm leading-relaxed">
+                                Changing or deselecting the {branchChangeConfirm.fieldLabel} will <strong className="text-white">remove all {formTo.items?.length || 0} currently added items</strong> from this transfer order. Are you sure you want to proceed?
+                            </p>
+                            <div className="flex justify-end gap-3">
+                                <button 
+                                    type="button"
+                                    onClick={() => setBranchChangeConfirm(null)} 
+                                    className="px-5 py-2.5 rounded-xl text-gray-300 font-medium hover:bg-white/10 transition-colors"
+                                >
+                                    Cancel
+                                </button>
+                                <button 
+                                    type="button"
+                                    onClick={() => applyBranchChange(branchChangeConfirm.field, branchChangeConfirm.targetBranchId)} 
+                                    className="px-5 py-2.5 rounded-xl bg-butterscotch hover:bg-butterscotch/90 text-charcoal font-bold transition-colors shadow-[0_0_15px_rgba(251,189,5,0.2)]"
+                                >
+                                    Yes, Remove Items
+                                </button>
                             </div>
                         </div>
                     </div>

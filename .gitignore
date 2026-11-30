@@ -30,3 +30,25 @@ scratch/
 Thumbs.db
 .vscode/
 .idea/
+
+# Scratch, archives, logs, and deploy staging
+*.zip
+*.tar.gz
+*.gz
+*_b64.txt
+chunk_*.txt
+tmp/
+backend/printer_logs/
+backend/scratch_*.js
+pos_frontend/scratch_*.cjs
+hostinger_deploy/
+hostinger_deploy_*/
+clean_part_*.sh
+deploy_part_*.sh
+deploy_pos_js.sh
+deploy_step1.sh
+make_clean_parts.cjs
+make_step1.cjs
+generate_deploy.cjs
+Admin
+Cashier

@@ -3,18 +3,32 @@ const router = express.Router();
 const pool = require('../db');
 const printerService = require('../services/printerService');
 
-// GET all configured printers (optionally filtered by branch_id)
+// GET all configured printers (supports filtering by pos_device_id and branch_id)
 router.get('/', async (req, res) => {
   try {
-    const branchId = req.query.branch_id;
-    let query = 'SELECT * FROM printers';
+    const { pos_device_id, branch_id } = req.query;
+    let query = `
+      SELECT p.*, b.name AS branch_name, d.name AS pos_device_name
+      FROM printers p
+      LEFT JOIN branches b ON p.branch_id = b.id
+      LEFT JOIN pos_devices d ON p.pos_device_id = d.id
+    `;
+    let conditions = [];
     let params = [];
 
-    if (branchId) {
-      query += ' WHERE branch_id = ? OR branch_id IS NULL';
-      params.push(branchId);
+    if (pos_device_id) {
+      conditions.push('p.pos_device_id = ?');
+      params.push(pos_device_id);
     }
-    query += ' ORDER BY type ASC, name ASC';
+    if (branch_id) {
+      conditions.push('p.branch_id = ?');
+      params.push(branch_id);
+    }
+
+    if (conditions.length > 0) {
+      query += ' WHERE ' + conditions.join(' AND ');
+    }
+    query += ' ORDER BY p.type ASC, p.name ASC';
 
     const [rows] = await pool.query(query, params);
     res.json(rows);
@@ -27,10 +41,10 @@ router.get('/', async (req, res) => {
 // POST or update printer configuration
 router.post('/', async (req, res) => {
   try {
-    const { id, name, type, ip_address, port, paper_width, branch_id, is_active, auto_print } = req.body;
+    const { id, name, type, ip_address, port, paper_width, pos_device_id, branch_id, is_active, auto_print, connection_type } = req.body;
 
-    if (!name || !ip_address) {
-      return res.status(400).json({ error: 'Printer name and IP address are required' });
+    if (!name) {
+      return res.status(400).json({ error: 'Printer name is required' });
     }
 
     const printerType = type === 'kitchen' ? 'kitchen' : 'counter';
@@ -38,23 +52,25 @@ router.post('/', async (req, res) => {
     const paperWidth = paper_width === '80mm' ? '80mm' : '58mm';
     const activeVal = is_active !== undefined ? (is_active ? 1 : 0) : 1;
     const autoVal = auto_print !== undefined ? (auto_print ? 1 : 0) : 1;
-    const branchVal = branch_id ? parseInt(branch_id, 10) : null;
+    const posDeviceVal = pos_device_id ? parseInt(pos_device_id, 10) : null;
+    const branchVal = branch_id ? parseInt(branch_id, 10) : null; // Fallback or extra context if needed
+    const connType = ['network', 'bluetooth', 'usb'].includes(connection_type) ? connection_type : 'network';
 
     if (id) {
       // Update existing
       await pool.query(
         `UPDATE printers SET 
-         name = ?, type = ?, ip_address = ?, port = ?, paper_width = ?, branch_id = ?, is_active = ?, auto_print = ?
+         name = ?, type = ?, ip_address = ?, port = ?, paper_width = ?, pos_device_id = ?, branch_id = ?, is_active = ?, auto_print = ?, connection_type = ?
          WHERE id = ?`,
-        [name, printerType, ip_address.trim(), printerPort, paperWidth, branchVal, activeVal, autoVal, id]
+        [name, printerType, (ip_address||'').trim(), printerPort, paperWidth, posDeviceVal, branchVal, activeVal, autoVal, connType, id]
       );
       res.json({ success: true, message: 'Printer configuration updated' });
     } else {
       // Create new
       const [result] = await pool.query(
-        `INSERT INTO printers (name, type, ip_address, port, paper_width, branch_id, is_active, auto_print)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [name, printerType, ip_address.trim(), printerPort, paperWidth, branchVal, activeVal, autoVal]
+        `INSERT INTO printers (name, type, ip_address, port, paper_width, pos_device_id, branch_id, is_active, auto_print, connection_type)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [name, printerType, (ip_address||'').trim(), printerPort, paperWidth, posDeviceVal, branchVal, activeVal, autoVal, connType]
       );
       res.status(201).json({ success: true, id: result.insertId, message: 'Printer added successfully' });
     }
@@ -82,6 +98,11 @@ router.post('/test-connection', async (req, res) => {
     const { ip_address, port } = req.body;
     if (!ip_address) {
       return res.status(400).json({ error: 'IP address is required' });
+    }
+    if (printerService.shouldUseLocalPrintAgent()) {
+      const target = printerService.decodeAndValidatePrinterAddress(`${ip_address.trim()}:${port || 9100}`);
+      if (!target.valid) return res.status(400).json({ connected: false, message: target.error });
+      return res.json({ connected: true, requires_local_agent: true, connection_test: { host: target.host, port: target.port } });
     }
     const result = await printerService.testPrinterConnection(ip_address.trim(), port || 9100);
     res.json(result);
@@ -133,7 +154,7 @@ router.post('/test-print', async (req, res) => {
         total_amount: 550.00,
         payments: [{ method: 'Cash', amount: 600.00 }],
         change_due: 50.00,
-        footer_text: 'Printer configured & verified!\nStatic IP connection saved.'
+        footer_text: 'Printer configured & verified!\\nStatic IP connection saved.'
       }, cols);
     }
 
@@ -148,27 +169,50 @@ router.post('/test-print', async (req, res) => {
 // Print Kitchen Ticket for an Order
 router.post('/print-kitchen', async (req, res) => {
   try {
-    const { order, branch_id } = req.body;
+    const { order, branch_id, pos_device_id, printer_id } = req.body;
     if (!order) {
       return res.status(400).json({ error: 'Order details required' });
     }
 
-    // Lookup kitchen printer for this branch
-    let query = "SELECT * FROM printers WHERE type = 'kitchen' AND is_active = 1";
-    let params = [];
-    if (branch_id) {
-      query += " AND (branch_id = ? OR branch_id IS NULL) ORDER BY branch_id DESC LIMIT 1";
-      params.push(branch_id);
-    } else {
-      query += " LIMIT 1";
+    let kitchenPrinter = null;
+    if (printer_id) {
+      const [specific] = await pool.query('SELECT * FROM printers WHERE id = ?', [printer_id]);
+      if (specific.length > 0) {
+        kitchenPrinter = specific[0];
+      }
     }
 
-    const [printers] = await pool.query(query, params);
-    if (printers.length === 0) {
-      return res.status(404).json({ error: 'No active Kitchen Printer configured' });
+    if (!kitchenPrinter) {
+      let query = "SELECT * FROM printers WHERE type = 'kitchen' AND is_active = 1";
+      let params = [];
+      if (pos_device_id) {
+        query += " AND pos_device_id = ? ORDER BY id DESC LIMIT 1";
+        params.push(pos_device_id);
+      } else if (branch_id) {
+        query += " AND (branch_id = ? OR branch_id IS NULL) ORDER BY branch_id DESC LIMIT 1";
+        params.push(branch_id);
+      } else {
+        query += " LIMIT 1";
+      }
+
+      const [printers] = await pool.query(query, params);
+      if (printers.length === 0) {
+        // Fallback: any active printer
+        const [anyPrinters] = await pool.query("SELECT * FROM printers WHERE is_active = 1 LIMIT 1");
+        if (anyPrinters.length > 0) {
+          kitchenPrinter = anyPrinters[0];
+        } else {
+          return res.status(404).json({ error: 'No active Kitchen Printer configured' });
+        }
+      } else {
+        kitchenPrinter = printers[0];
+      }
     }
 
-    const kitchenPrinter = printers[0];
+    if (!kitchenPrinter) {
+      return res.status(404).json({ error: 'No active Kitchen Printer configured for this POS' });
+    }
+
     const cols = (kitchenPrinter.paper_width === '80mm') ? 42 : 32;
     const rawBuffer = printerService.buildKitchenTicket(order, cols);
 
@@ -180,27 +224,81 @@ router.post('/print-kitchen', async (req, res) => {
   }
 });
 
+// Resolve the POS device name for a receipt (explicit device, else the order's device)
+async function fillDeviceName(receipt, posDeviceId) {
+  if (!receipt || receipt.pos_device_name) return;
+  try {
+    let deviceId = posDeviceId;
+    if (!deviceId && (receipt.orderId || receipt.id)) {
+      const [o] = await pool.query('SELECT pos_device_id FROM orders WHERE id = ?', [receipt.orderId || receipt.id]);
+      if (o.length > 0) deviceId = o[0].pos_device_id;
+    }
+    if (deviceId) {
+      const [d] = await pool.query('SELECT name FROM pos_devices WHERE id = ?', [deviceId]);
+      if (d.length > 0) receipt.pos_device_name = d[0].name;
+    }
+  } catch (e) {
+    console.error('Failed to resolve POS device name:', e.message);
+  }
+}
+
 // Print Counter Receipt for an Order
 router.post('/print-receipt', async (req, res) => {
   try {
-    const { receipt, branch_id } = req.body;
+    const { receipt, branch_id, pos_device_id, printer_id } = req.body;
     if (!receipt) {
       return res.status(400).json({ error: 'Receipt details required' });
     }
 
-    // Lookup counter printer for this branch
-    let query = "SELECT * FROM printers WHERE type = 'counter' AND is_active = 1";
-    let params = [];
+    // Attempt to fetch receipt settings
+    let storeName = receipt.store_name || '123 MAIN STREET';
+    let headerText = receipt.header_text || '';
+    let footerText = receipt.footer_text || '';
+    let branchAddress = receipt.branch_address || '';
+
     if (branch_id) {
-      query += " AND (branch_id = ? OR branch_id IS NULL) ORDER BY branch_id DESC LIMIT 1";
-      params.push(branch_id);
+      const [settings] = await pool.query('SELECT store_name, header_text, footer_text FROM receipt_settings WHERE branch_id = ? LIMIT 1', [branch_id]);
+      if (settings.length > 0) {
+        storeName = settings[0].store_name || storeName;
+        headerText = settings[0].header_text || headerText;
+        footerText = settings[0].footer_text || footerText;
+      }
+      
+      const [branch] = await pool.query('SELECT name, address FROM branches WHERE id = ? LIMIT 1', [branch_id]);
+      if (branch.length > 0) {
+        storeName = branch[0].name || storeName;
+        branchAddress = branch[0].address || branchAddress;
+      }
+    }
+    
+    receipt.store_name = storeName;
+    receipt.header_text = headerText;
+    receipt.footer_text = footerText;
+    receipt.branch_address = branchAddress;
+    await fillDeviceName(receipt, pos_device_id);
+
+    let query = "SELECT * FROM printers WHERE 1=1";
+    let params = [];
+
+    if (printer_id) {
+      query += " AND id = ? LIMIT 1";
+      params.push(printer_id);
     } else {
-      query += " LIMIT 1";
+      query += " AND type = 'counter' AND is_active = 1";
+      if (pos_device_id) {
+        query += " AND pos_device_id = ? ORDER BY id DESC LIMIT 1";
+        params.push(pos_device_id);
+      } else if (branch_id) {
+        query += " AND (branch_id = ? OR branch_id IS NULL) ORDER BY branch_id DESC LIMIT 1";
+        params.push(branch_id);
+      } else {
+        query += " LIMIT 1";
+      }
     }
 
     const [printers] = await pool.query(query, params);
     if (printers.length === 0) {
-      return res.status(404).json({ error: 'No active Counter Printer configured' });
+      return res.status(404).json({ error: 'Printer not found or inactive' });
     }
 
     const counterPrinter = printers[0];
@@ -216,32 +314,25 @@ router.post('/print-receipt', async (req, res) => {
 });
 
 // Intelligent Auto-Route for saved tickets & checkouts
-// Rules:
-// 1. If both Kitchen and Counter exist:
-//    - Kitchen printer prints the Kitchen Ticket
-//    - Counter printer prints the Counter Ticket / Receipt
-// 2. If ONLY Counter printer exists:
-//    - Counter printer prints the Counter Receipt/Ticket AND also prints the Kitchen Ticket
-// 3. If ONLY Kitchen printer exists:
-//    - Kitchen printer prints the Kitchen Ticket (Counter receipt is skipped)
-// 4. If neither exists or is active:
-//    - Gracefully succeeds with skipped status without errors
 router.post('/auto-route', async (req, res) => {
   try {
-    const { branch_id, order, receipt, is_saved_ticket } = req.body;
+    const { branch_id, pos_device_id, order, receipt, is_saved_ticket } = req.body;
+    await fillDeviceName(receipt, pos_device_id);
 
-    // Fetch active printers for this branch
     let query = "SELECT * FROM printers WHERE is_active = 1";
     let params = [];
-    if (branch_id) {
+    if (pos_device_id) {
+      query += " AND pos_device_id = ?";
+      params.push(pos_device_id);
+    } else if (branch_id) {
+      // Fallback
       query += " AND (branch_id = ? OR branch_id IS NULL)";
       params.push(branch_id);
     }
-    query += " ORDER BY branch_id DESC";
+    query += " ORDER BY id DESC";
 
     const [printers] = await pool.query(query, params);
     
-    // Pick the most specific printer for each type
     const kitchenPrinter = printers.find(p => p.type === 'kitchen');
     const counterPrinter = printers.find(p => p.type === 'counter');
 
@@ -250,14 +341,15 @@ router.post('/auto-route', async (req, res) => {
       counter: { status: 'skipped', message: 'No counter printer' }
     };
 
-    // Scenario A: Both exist
     if (kitchenPrinter && counterPrinter) {
       if (order) {
         try {
           const cols = (kitchenPrinter.paper_width === '80mm') ? 42 : 32;
+          // Add header indicating Kitchen Copy
+          order.header_text = (order.header_text || '') + '\\n*** KITCHEN COPY ***';
           const kBuf = printerService.buildKitchenTicket(order, cols);
-          await printerService.sendToPrinter(kitchenPrinter.ip_address, kitchenPrinter.port, kBuf);
-          results.kitchen = { status: 'printed', printer: kitchenPrinter.name, ip: kitchenPrinter.ip_address };
+          const delivery = await printerService.sendToPrinter(kitchenPrinter.ip_address, kitchenPrinter.port, kBuf);
+          results.kitchen = { status: 'printed', printer: kitchenPrinter.name, ip: kitchenPrinter.ip_address, delivery };
         } catch (e) {
           results.kitchen = { status: 'error', error: e.message };
         }
@@ -266,59 +358,64 @@ router.post('/auto-route', async (req, res) => {
       if (receipt) {
         try {
           const cols = (counterPrinter.paper_width === '80mm') ? 42 : 32;
+          // Add header indicating Counter Copy
+          receipt.header_text = (receipt.header_text || '') + '\\n*** COUNTER COPY ***';
           const cBuf = printerService.buildCounterReceipt(receipt, cols);
-          await printerService.sendToPrinter(counterPrinter.ip_address, counterPrinter.port, cBuf);
-          results.counter = { status: 'printed', printer: counterPrinter.name, ip: counterPrinter.ip_address };
+          const delivery = await printerService.sendToPrinter(counterPrinter.ip_address, counterPrinter.port, cBuf);
+          results.counter = { status: 'printed', printer: counterPrinter.name, ip: counterPrinter.ip_address, delivery };
         } catch (e) {
           results.counter = { status: 'error', error: e.message };
         }
       }
     } 
-    // Scenario B: ONLY Counter printer exists
     else if (!kitchenPrinter && counterPrinter) {
       const cols = (counterPrinter.paper_width === '80mm') ? 42 : 32;
-
-      // 1. Print Counter ticket/receipt
       if (receipt) {
         try {
+          receipt.header_text = (receipt.header_text || '') + '\\n*** COUNTER COPY ***';
           const cBuf = printerService.buildCounterReceipt(receipt, cols);
-          await printerService.sendToPrinter(counterPrinter.ip_address, counterPrinter.port, cBuf);
-          results.counter = { status: 'printed', printer: counterPrinter.name, ip: counterPrinter.ip_address };
+          const delivery = await printerService.sendToPrinter(counterPrinter.ip_address, counterPrinter.port, cBuf);
+          results.counter = { status: 'printed', printer: counterPrinter.name, ip: counterPrinter.ip_address, delivery };
         } catch (e) {
           results.counter = { status: 'error', error: e.message };
         }
       }
-
-      // 2. Also print Kitchen ticket on the Counter printer so kitchen staff still get it
       if (order) {
         try {
+          order.header_text = (order.header_text || '') + '\\n*** KITCHEN COPY ***';
           const kBuf = printerService.buildKitchenTicket(order, cols);
-          await printerService.sendToPrinter(counterPrinter.ip_address, counterPrinter.port, kBuf);
-          results.kitchen = { status: 'printed_on_counter', printer: counterPrinter.name, ip: counterPrinter.ip_address };
+          const delivery = await printerService.sendToPrinter(counterPrinter.ip_address, counterPrinter.port, kBuf);
+          results.kitchen = { status: 'printed_on_counter', printer: counterPrinter.name, ip: counterPrinter.ip_address, delivery };
         } catch (e) {
           results.kitchen = { status: 'error', error: e.message };
         }
       }
     } 
-    // Scenario C: ONLY Kitchen printer exists
     else if (kitchenPrinter && !counterPrinter) {
-      // Counter print is automatically cancelled / skipped
-      results.counter = { status: 'skipped', message: 'No counter printer detected' };
-
+      const cols = (kitchenPrinter.paper_width === '80mm') ? 42 : 32;
       if (order) {
         try {
-          const cols = (kitchenPrinter.paper_width === '80mm') ? 42 : 32;
+          order.header_text = (order.header_text || '') + '\\n*** KITCHEN COPY ***';
           const kBuf = printerService.buildKitchenTicket(order, cols);
-          await printerService.sendToPrinter(kitchenPrinter.ip_address, kitchenPrinter.port, kBuf);
-          results.kitchen = { status: 'printed', printer: kitchenPrinter.name, ip: kitchenPrinter.ip_address };
+          const delivery = await printerService.sendToPrinter(kitchenPrinter.ip_address, kitchenPrinter.port, kBuf);
+          results.kitchen = { status: 'printed', printer: kitchenPrinter.name, ip: kitchenPrinter.ip_address, delivery };
         } catch (e) {
           results.kitchen = { status: 'error', error: e.message };
+        }
+      }
+      if (receipt) {
+        try {
+          receipt.header_text = (receipt.header_text || '') + '\\n*** COUNTER COPY ***';
+          const cBuf = printerService.buildCounterReceipt(receipt, cols);
+          const delivery = await printerService.sendToPrinter(kitchenPrinter.ip_address, kitchenPrinter.port, cBuf);
+          results.counter = { status: 'printed_on_kitchen', printer: kitchenPrinter.name, ip: kitchenPrinter.ip_address, delivery };
+        } catch (e) {
+          results.counter = { status: 'error', error: e.message };
         }
       }
     } else {
-      // Scenario D: Neither exists
-      results.kitchen = { status: 'skipped', message: 'No kitchen printer saved' };
-      results.counter = { status: 'skipped', message: 'No counter printer saved' };
+      // Neither exists
+      return res.status(404).json({ success: false, error: 'No printers detected for this POS device. Please configure printers in Admin Settings.' });
     }
 
     res.json({ success: true, results });

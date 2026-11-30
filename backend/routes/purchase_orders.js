@@ -29,20 +29,38 @@ async function getPoWithItems(poId) {
     if (!po) return null;
 
     const [items] = await db.query(`
-        SELECT i.*, prod.name as product_name, prod.sku, prod.in_stock as current_stock 
+        SELECT i.*, 
+            COALESCE(i.item_display_name, prod.name) as product_name,
+            COALESCE(i.item_display_name, prod.name) as display_name,
+            COALESCE(pv.sku, mo.sku, prod.sku) as sku,
+            COALESCE(pv.stock, mo.in_stock, prod.in_stock) as current_stock 
         FROM purchase_order_items i
-        JOIN products prod ON i.product_id = prod.id
+        LEFT JOIN products prod ON i.product_id = prod.id
+        LEFT JOIN product_variants pv ON i.variant_id = pv.id
+        LEFT JOIN modifier_options mo ON i.modifier_option_id = mo.id
         WHERE i.po_id = ?
     `, [poId]);
 
     // Calculate incoming for each item across ALL active POs (Pending or Partially Received)
     for (let item of items) {
-        const [[{ incoming }]] = await db.query(`
+        let incomingQuery = `
             SELECT SUM(i.quantity - i.received) as incoming
             FROM purchase_order_items i
             JOIN purchase_orders p ON i.po_id = p.id
-            WHERE i.product_id = ? AND p.status IN ('Pending', 'Partially Received')
-        `, [item.product_id]);
+            WHERE p.status IN ('Pending', 'Partially Received')
+        `;
+        const params = [];
+        if (item.variant_id) {
+            incomingQuery += ` AND i.variant_id = ? `;
+            params.push(item.variant_id);
+        } else if (item.modifier_option_id) {
+            incomingQuery += ` AND i.modifier_option_id = ? `;
+            params.push(item.modifier_option_id);
+        } else {
+            incomingQuery += ` AND i.product_id = ? AND i.variant_id IS NULL AND i.modifier_option_id IS NULL `;
+            params.push(item.product_id);
+        }
+        const [[{ incoming }]] = await db.query(incomingQuery, params);
         item.incoming_stock = parseInt(incoming) || 0;
     }
 
@@ -122,8 +140,8 @@ router.post('/', async (req, res) => {
         if (items && items.length > 0) {
             for (let item of items) {
                 await conn.query(
-                    `INSERT INTO purchase_order_items (po_id, product_id, quantity, cost, amount) VALUES (?, ?, ?, ?, ?)`,
-                    [poId, item.product_id, item.quantity, item.cost, item.amount]
+                    `INSERT INTO purchase_order_items (po_id, product_id, variant_id, modifier_option_id, item_display_name, quantity, cost, amount) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+                    [poId, item.product_id, item.variant_id || null, item.modifier_option_id || null, item.item_display_name || item.product_name, item.quantity, item.cost, item.amount]
                 );
             }
         }
@@ -168,8 +186,8 @@ router.put('/:id', async (req, res) => {
         if (items && items.length > 0) {
             for (let item of items) {
                 await conn.query(
-                    `INSERT INTO purchase_order_items (po_id, product_id, quantity, cost, amount, received) VALUES (?, ?, ?, ?, ?, ?)`,
-                    [poId, item.product_id, item.quantity, item.cost, item.amount, item.received || 0]
+                    `INSERT INTO purchase_order_items (po_id, product_id, variant_id, modifier_option_id, item_display_name, quantity, cost, amount, received) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    [poId, item.product_id, item.variant_id || null, item.modifier_option_id || null, item.item_display_name || item.product_name, item.quantity, item.cost, item.amount, item.received || 0]
                 );
             }
         }
@@ -188,7 +206,7 @@ router.put('/:id', async (req, res) => {
 // Receive Items for PO
 router.post('/:id/receive', async (req, res) => {
     const poId = req.params.id;
-    const { itemsToReceive } = req.body; // Array of { id: po_item_id, product_id, receive_qty }
+    const { itemsToReceive } = req.body; // Array of { id: po_item_id, product_id, variant_id, modifier_option_id, receive_qty }
     
     const conn = await db.getConnection();
     try {
@@ -199,27 +217,55 @@ router.post('/:id/receive', async (req, res) => {
 
         for (let item of itemsToReceive) {
             if (item.receive_qty > 0) {
+                // Fetch the PO item row to know exact variant_id or modifier_option_id
+                const [[poItemRow]] = await conn.query('SELECT * FROM purchase_order_items WHERE id = ?', [item.id]);
+                const variantId = item.variant_id || poItemRow?.variant_id;
+                const modOptId = item.modifier_option_id || poItemRow?.modifier_option_id;
+
                 // Update PO Item received count
                 await conn.query(
                     `UPDATE purchase_order_items SET received = received + ? WHERE id = ? AND po_id = ?`,
                     [item.receive_qty, item.id, poId]
                 );
 
-                // Fetch current stock to log history accurately
-                const [[currentProduct]] = await conn.query('SELECT in_stock FROM products WHERE id = ?', [item.product_id]);
-                const currentStock = currentProduct ? parseFloat(currentProduct.in_stock) : 0;
-                const stockAfter = currentStock + parseFloat(item.receive_qty);
+                if (variantId) {
+                    // Update variant stock
+                    const [[vRow]] = await conn.query('SELECT stock FROM product_variants WHERE id = ?', [variantId]);
+                    const currentStock = vRow ? parseFloat(vRow.stock || 0) : 0;
+                    const stockAfter = currentStock + parseFloat(item.receive_qty);
+                    await conn.query('UPDATE product_variants SET stock = ? WHERE id = ?', [stockAfter, variantId]);
 
-                // Update actual product stock
-                await conn.query(
-                    `UPDATE products SET in_stock = ? WHERE id = ?`,
-                    [stockAfter, item.product_id]
-                );
+                    await conn.query(
+                        `INSERT INTO inventory_history (product_id, branch_id, employee_name, reason, adjustment, stock_after) VALUES (?, ?, ?, ?, ?, ?)`,
+                        [item.product_id, poDetails.branch_id, 'Admin', `PO Received #${poDetails.po_number} (Variant)`, item.receive_qty, stockAfter]
+                    );
+                } else if (modOptId) {
+                    // Update modifier option stock
+                    const [[mRow]] = await conn.query('SELECT in_stock FROM modifier_options WHERE id = ?', [modOptId]);
+                    const currentStock = mRow ? parseFloat(mRow.in_stock || 0) : 0;
+                    const stockAfter = currentStock + parseFloat(item.receive_qty);
+                    await conn.query('UPDATE modifier_options SET in_stock = ? WHERE id = ?', [stockAfter, modOptId]);
 
-                await conn.query(
-                    `INSERT INTO inventory_history (product_id, branch_id, employee_name, reason, adjustment, stock_after) VALUES (?, ?, ?, ?, ?, ?)`,
-                    [item.product_id, poDetails.branch_id, 'Admin', `PO Received #${poDetails.po_number}`, item.receive_qty, stockAfter]
-                );
+                    await conn.query(
+                        `INSERT INTO inventory_history (product_id, branch_id, employee_name, reason, adjustment, stock_after) VALUES (?, ?, ?, ?, ?, ?)`,
+                        [item.product_id, poDetails.branch_id, 'Admin', `PO Received #${poDetails.po_number} (Modifier)`, item.receive_qty, stockAfter]
+                    );
+                } else {
+                    // Update base product stock
+                    const [[currentProduct]] = await conn.query('SELECT in_stock FROM products WHERE id = ?', [item.product_id]);
+                    const currentStock = currentProduct ? parseFloat(currentProduct.in_stock) : 0;
+                    const stockAfter = currentStock + parseFloat(item.receive_qty);
+
+                    await conn.query(
+                        `UPDATE products SET in_stock = ? WHERE id = ?`,
+                        [stockAfter, item.product_id]
+                    );
+
+                    await conn.query(
+                        `INSERT INTO inventory_history (product_id, branch_id, employee_name, reason, adjustment, stock_after) VALUES (?, ?, ?, ?, ?, ?)`,
+                        [item.product_id, poDetails.branch_id, 'Admin', `PO Received #${poDetails.po_number}`, item.receive_qty, stockAfter]
+                    );
+                }
             }
         }
 

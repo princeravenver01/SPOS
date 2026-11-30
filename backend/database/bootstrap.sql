@@ -316,6 +316,7 @@ CREATE TABLE IF NOT EXISTS purchase_order_items (
 CREATE TABLE IF NOT EXISTS pos_shifts (
   id INT AUTO_INCREMENT PRIMARY KEY,
   branch_id INT,
+  pos_device_id INT,
   cashier_id INT NOT NULL,
   cashier_name VARCHAR(255) NOT NULL,
   starting_cash DECIMAL(12,2) NOT NULL DEFAULT 0,
@@ -330,7 +331,9 @@ CREATE TABLE IF NOT EXISTS pos_shifts (
   opened_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   closed_at TIMESTAMP NULL,
   INDEX idx_pos_shifts_open (branch_id, cashier_id, status),
+  INDEX idx_pos_shifts_device_open (pos_device_id, status),
   CONSTRAINT fk_pos_shifts_branch FOREIGN KEY (branch_id) REFERENCES branches(id) ON DELETE SET NULL,
+  CONSTRAINT fk_pos_shifts_device FOREIGN KEY (pos_device_id) REFERENCES pos_devices(id) ON DELETE SET NULL,
   CONSTRAINT fk_pos_shifts_cashier FOREIGN KEY (cashier_id) REFERENCES users(id) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -342,6 +345,9 @@ CREATE TABLE IF NOT EXISTS orders (
   customer_id INT,
   dining_option_id INT,
   discount_id INT,
+  discount_name VARCHAR(255),
+  pos_device_id INT,
+  client_order_uuid VARCHAR(100),
   ticket_name VARCHAR(100),
   pax INT NOT NULL DEFAULT 1,
   status ENUM('open', 'paid', 'cancelled', 'refunded') NOT NULL DEFAULT 'open',
@@ -355,23 +361,28 @@ CREATE TABLE IF NOT EXISTS orders (
   INDEX idx_orders_status_created (status, created_at),
   INDEX idx_orders_branch_status_created (branch_id, status, created_at),
   INDEX idx_orders_user_created (user_id, created_at),
+  INDEX idx_orders_ticket_lookup (branch_id, pos_device_id, status),
+  UNIQUE INDEX uq_orders_client_uuid (client_order_uuid),
   CONSTRAINT fk_orders_branch FOREIGN KEY (branch_id) REFERENCES branches(id) ON DELETE SET NULL,
   CONSTRAINT fk_orders_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT,
   CONSTRAINT fk_orders_table FOREIGN KEY (table_id) REFERENCES tables(id) ON DELETE SET NULL,
   CONSTRAINT fk_orders_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE SET NULL,
   CONSTRAINT fk_orders_dining FOREIGN KEY (dining_option_id) REFERENCES dining_options(id) ON DELETE SET NULL,
-  CONSTRAINT fk_orders_discount FOREIGN KEY (discount_id) REFERENCES discounts(id) ON DELETE SET NULL
+  CONSTRAINT fk_orders_discount FOREIGN KEY (discount_id) REFERENCES discounts(id) ON DELETE SET NULL,
+  CONSTRAINT fk_orders_pos_device FOREIGN KEY (pos_device_id) REFERENCES pos_devices(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS order_items (
   id INT AUTO_INCREMENT PRIMARY KEY,
   order_id INT NOT NULL,
   product_id INT NOT NULL,
+  product_name VARCHAR(255),
   variant_id INT,
   quantity DECIMAL(12,3) NOT NULL DEFAULT 1,
   price_at_time DECIMAL(10,2) NOT NULL,
   cost_at_time DECIMAL(10,2) NOT NULL DEFAULT 0,
   notes VARCHAR(255),
+  customization TEXT,
   INDEX idx_order_items_order (order_id),
   INDEX idx_order_items_product (product_id),
   CONSTRAINT fk_order_items_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,

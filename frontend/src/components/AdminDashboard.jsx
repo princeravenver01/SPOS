@@ -95,9 +95,6 @@ export default function AdminDashboard() {
                             <p className="text-sm text-gray-400">Overview of all branch performance.</p>
                         </div>
                         <div className="flex items-center gap-4">
-                            <button className="flex items-center gap-2 px-5 py-2.5 bg-butterscotch hover:bg-butterscotch/90 text-charcoal font-bold rounded-lg shadow-lg shadow-butterscotch/20 transition-all">
-                                <span>Access POS</span>
-                            </button>
                             <div className="px-4 py-2.5 glass-panel border border-white/10 rounded-lg text-sm text-gray-300 shadow-sm">
                                 {today}
                             </div>

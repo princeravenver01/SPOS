@@ -35,6 +35,7 @@ const dashboardRoutes = require('./routes/dashboard');
 const posPagesRoutes = require('./routes/pos_pages');
 const reservationsRoutes = require('./routes/reservations');
 const path = require('path');
+const { initDailyReportScheduler } = require('./services/notificationService');
 
 const app = express();
 
@@ -80,41 +81,74 @@ app.use(cors({
 app.use(express.json());
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
+const { requireAuth, requirePermission, requireScope, requireReadOnlyForScope, requireMatchingKdsBranch, assertSecureAuthConfiguration } = require('./lib/authMiddleware');
+
+assertSecureAuthConfiguration();
+const posOrAdmin = requireScope('pos', 'admin');
+const posAdminOrKds = requireScope('pos', 'admin', 'kds');
+const readOnlyKds = requireReadOnlyForScope('kds');
+const matchingKdsBranch = requireMatchingKdsBranch();
+
 app.use('/api/auth', authRoutes);
-app.use('/api/shifts', shiftsRoutes);
-app.use('/api/orders', orderRoutes);
-app.use('/api/menu', menuRoutes); // Legacy
+app.use('/api/shifts', requireAuth, posOrAdmin, shiftsRoutes);
+app.use('/api/orders', requireAuth, posAdminOrKds, matchingKdsBranch, orderRoutes);
+app.use('/api/menu', requireAuth, posOrAdmin, menuRoutes); // Legacy
 
-app.use('/api/settings', settingsRoutes);
-app.use('/api/customers', customersRoutes);
-app.use('/api/employees', employeesRoutes);
-app.use('/api/categories', categoriesRoutes);
-app.use('/api/modifiers', modifiersRoutes);
-app.use('/api/discounts', discountsRoutes);
-app.use('/api/products', productsRoutes);
-app.use('/api/areas', areasRoutes);
-app.use('/api/tables', tablesRoutes);
-app.use('/api/branches', branchesRoutes);
-app.use('/api/receipts', receiptsRoutes);
-app.use('/api/taxes', taxesRoutes);
-app.use('/api/payments', paymentsRoutes);
-app.use('/api/dining-options', diningOptionsRoutes);
-app.use('/api/pos-devices', posDevicesRoutes);
-app.use('/api/access-roles', accessRolesRoutes);
-app.use('/api/customers', customersRoutes);
-app.use('/api/suppliers', suppliersRoutes);
-app.use('/api/purchase-orders', purchaseOrdersRoutes);
-app.use('/api/transfer-orders', transferOrdersRoutes);
-app.use('/api/stock-adjustments', stockAdjustmentsRoutes);
-app.use('/api/inventory-counts', inventoryCountsRoutes);
-app.use('/api/productions', productionsRoutes);
-app.use('/api/inventory-history', inventoryHistoryRoutes);
-app.use('/api/inventory-valuation', inventoryValuationRoutes);
-app.use('/api/reports', reportsRoutes);
-app.use('/api/dashboard', dashboardRoutes);
-app.use('/api/pos_pages', posPagesRoutes);
-app.use('/api/reservations', reservationsRoutes);
-app.use('/api/printers', require('./routes/printers'));
+app.use('/api/settings', requireAuth, posOrAdmin, settingsRoutes);
+app.use('/api/customers', requireAuth, posAdminOrKds, matchingKdsBranch, readOnlyKds, customersRoutes);
+app.use('/api/employees', requireAuth, requirePermission('manage_employees'), employeesRoutes);
+app.use('/api/categories', requireAuth, posOrAdmin, categoriesRoutes);
+app.use('/api/modifiers', requireAuth, posOrAdmin, modifiersRoutes);
+app.use('/api/discounts', requireAuth, posOrAdmin, discountsRoutes);
+app.use('/api/products', requireAuth, posOrAdmin, productsRoutes);
+app.use('/api/areas', requireAuth, posAdminOrKds, matchingKdsBranch, readOnlyKds, areasRoutes);
+app.use('/api/tables', requireAuth, posAdminOrKds, matchingKdsBranch, readOnlyKds, tablesRoutes);
+app.use('/api/branches', requireAuth, posAdminOrKds, matchingKdsBranch, readOnlyKds, branchesRoutes);
+app.use('/api/receipts', requireAuth, posOrAdmin, receiptsRoutes);
+app.use('/api/taxes', requireAuth, posOrAdmin, taxesRoutes);
+app.use('/api/payments', requireAuth, posOrAdmin, paymentsRoutes);
+app.use('/api/dining-options', requireAuth, posOrAdmin, diningOptionsRoutes);
+app.use('/api/pos-devices', requireAuth, posOrAdmin, posDevicesRoutes);
+app.use('/api/access-roles', requireAuth, requirePermission('manage_access_roles'), accessRolesRoutes);
+app.use('/api/suppliers', requireAuth, requirePermission('manage_suppliers'), suppliersRoutes);
+app.use('/api/purchase-orders', requireAuth, requirePermission('manage_purchase_orders'), purchaseOrdersRoutes);
+app.use('/api/transfer-orders', requireAuth, requirePermission('manage_inventory'), transferOrdersRoutes);
+app.use('/api/stock-adjustments', requireAuth, requirePermission('manage_inventory'), stockAdjustmentsRoutes);
+app.use('/api/inventory-counts', requireAuth, requirePermission('manage_inventory'), inventoryCountsRoutes);
+app.use('/api/productions', requireAuth, requirePermission('manage_inventory'), productionsRoutes);
+app.use('/api/inventory-history', requireAuth, requirePermission('manage_inventory'), inventoryHistoryRoutes);
+app.use('/api/inventory-valuation', requireAuth, requirePermission('manage_inventory'), inventoryValuationRoutes);
+app.use('/api/reports', requireAuth, requirePermission('view_reports'), reportsRoutes);
+app.use('/api/dashboard', requireAuth, requirePermission('view_dashboard'), dashboardRoutes);
+app.get('/api/health', (req, res) => {
+  res.json({ ok: true, uptime: process.uptime(), timestamp: new Date().toISOString() });
+});
 
-const PORT = process.env.PORT || 5000;
-app.listen(PORT, '0.0.0.0', () => console.log(`Server running on port ${PORT}`));
+app.use('/api/pos_pages', requireAuth, posOrAdmin, posPagesRoutes);
+app.use('/api/reservations', requireAuth, posAdminOrKds, matchingKdsBranch, readOnlyKds, reservationsRoutes);
+app.use('/api/printers', requireAuth, posOrAdmin, require('./routes/printers'));
+
+app.use((err, req, res, next) => {
+  console.error(`[${new Date().toISOString()}] Unhandled route error on ${req.method} ${req.originalUrl}:`, err);
+  if (res.headersSent) return next(err);
+  res.status(err.status || 500).json({ error: err.message || 'Internal server error' });
+});
+
+process.on('uncaughtException', (err) => {
+  console.error(`[${new Date().toISOString()}] [FATAL] uncaughtException:`, err);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error(`[${new Date().toISOString()}] [FATAL] unhandledRejection:`, reason);
+});
+
+function startServer(port = process.env.PORT || 5000) {
+  return app.listen(port, '0.0.0.0', () => {
+    console.log(`Server running on port ${port}`);
+    initDailyReportScheduler();
+  });
+}
+
+if (require.main === module) startServer();
+
+module.exports = { app, startServer };

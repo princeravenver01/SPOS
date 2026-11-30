@@ -19,6 +19,26 @@ router.get('/', async (req, res) => {
     }
 });
 
+// GET single pos device by ID
+router.get('/:id', async (req, res) => {
+    try {
+        const query = `
+            SELECT p.*, b.name AS branch_name 
+            FROM pos_devices p 
+            JOIN branches b ON p.branch_id = b.id
+            WHERE p.id = ?
+        `;
+        const [devices] = await pool.query(query, [req.params.id]);
+        if (devices.length === 0) {
+            return res.status(404).json({ error: 'Device not found' });
+        }
+        res.json(devices[0]);
+    } catch (err) {
+        console.error(err);
+        res.status(500).json({ error: 'Server error' });
+    }
+});
+
 // POST a new pos device
 router.post('/', async (req, res) => {
     try {
@@ -30,9 +50,18 @@ router.post('/', async (req, res) => {
 
         const validBranchId = parseInt(branch_id);
 
+        // Check for duplicate POS device name (case-insensitive)
+        const [existing] = await pool.query(
+            'SELECT id FROM pos_devices WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))',
+            [name]
+        );
+        if (existing.length > 0) {
+            return res.status(409).json({ error: `A POS Device named "${name}" already exists.` });
+        }
+
         const [result] = await pool.query(
             'INSERT INTO pos_devices (name, branch_id) VALUES (?, ?)',
-            [name, validBranchId]
+            [name.trim(), validBranchId]
         );
         
         res.status(201).json({ 

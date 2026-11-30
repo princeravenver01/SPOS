@@ -154,7 +154,7 @@ export default function AdminSuppliers() {
 
                 <div className="flex-1 overflow-y-auto">
                     {isAdding ? (
-                        <div className="bg-[#1a1f2e] rounded-2xl p-8 border border-white/10 animate-fade-in-up">
+                        <div className="bg-charcoal rounded-2xl p-8 border border-white/10 animate-fade-in-up">
                             <div className="flex justify-between items-center mb-8 border-b border-white/10 pb-6">
                                 <h3 className="text-2xl font-bold text-white flex items-center gap-3">
                                     <Truck className="text-butterscotch" /> {editingSupplierId ? 'Edit Supplier' : 'New Supplier'}
@@ -308,7 +308,7 @@ export default function AdminSuppliers() {
             {/* Delete Modal */}
             {deleteModal && (
                 <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center animate-fade-in">
-                    <div className="bg-[#1a1f2e] border border-white/10 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-fade-in-up">
+                    <div className="bg-charcoal border border-white/10 rounded-2xl w-full max-w-md p-6 shadow-2xl animate-fade-in-up">
                         <div className="flex items-center gap-4 mb-4 text-red-400">
                             <div className="p-3 bg-red-500/20 rounded-full">
                                 <AlertTriangle size={24} />

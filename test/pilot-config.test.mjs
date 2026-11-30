@@ -23,7 +23,10 @@ for (const application of applications) {
     const configUrl = pathToFileURL(
       path.join(repositoryRoot, application.directory, 'vite.config.js'),
     );
-    const { default: config } = await import(`${configUrl.href}?test=${Date.now()}`);
+    const { default: configExport } = await import(`${configUrl.href}?test=${Date.now()}`);
+    const config = typeof configExport === 'function'
+      ? configExport({ command: 'serve', mode: 'test' })
+      : configExport;
 
     assert.equal(config.server.host, '0.0.0.0');
     assert.equal(config.server.port, application.port);

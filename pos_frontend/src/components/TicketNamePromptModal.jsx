@@ -30,8 +30,8 @@ export default function TicketNamePromptModal({ tableName, capacity, openTickets
             return;
         }
 
-        const isDuplicate = openTicketsList.some(
-            ticket => ticket.ticket_name.toLowerCase() === previewName.toLowerCase()
+        const isDuplicate = Array.isArray(openTicketsList) && openTicketsList.some(
+            ticket => (ticket?.ticket_name || '').toLowerCase() === previewName.toLowerCase()
         );
 
         if (isDuplicate) {

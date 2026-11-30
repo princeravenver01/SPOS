@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Calculator, Calendar, Store, Filter, ChevronUp, ChevronDown } from 'lucide-react';
+import { Calculator, Calendar, Store, Filter, ChevronUp, ChevronDown, Download, FileText, Eye, X, TrendingUp } from 'lucide-react';
 import AdminLayout from './AdminLayout';
+import { exportToCSV, printReportPDF } from '../utils/exportUtils';
 
 export default function AdminInventoryValuation() {
     const [searchParams] = useSearchParams();
@@ -11,6 +12,7 @@ export default function AdminInventoryValuation() {
     const [branches, setBranches] = useState([]);
     const [categories, setCategories] = useState([]);
     const [loading, setLoading] = useState(true);
+    const [selectedProduct, setSelectedProduct] = useState(null);
 
     // Filter states
     const [dateFilter, setDateFilter] = useState('');
@@ -137,6 +139,70 @@ export default function AdminInventoryValuation() {
 
     const totalMargin = totals.retailValue > 0 ? (totals.potentialProfit / totals.retailValue) * 100 : 0;
 
+    const handleExportAll = () => {
+        const filename = `Inventory_Valuation_${dateFilter || 'Current'}`;
+        exportToCSV(filename, [
+            { label: 'Product Name', key: 'name' },
+            { label: 'Category', key: 'category_name' },
+            { label: 'In Stock', key: 'in_stock' },
+            { label: 'Unit Cost (PHP)', key: 'cost', format: v => Number(v || 0).toFixed(2) },
+            { label: 'Retail Price (PHP)', key: 'price', format: v => Number(v || 0).toFixed(2) },
+            { label: 'Inventory Value (PHP)', key: 'inventory_value', format: v => Number(v || 0).toFixed(2) },
+            { label: 'Retail Value (PHP)', key: 'retail_value', format: v => Number(v || 0).toFixed(2) },
+            { label: 'Potential Profit (PHP)', key: 'potential_profit', format: v => Number(v || 0).toFixed(2) },
+            { label: 'Margin (%)', key: 'margin', format: v => `${Number(v || 0).toFixed(2)}%` }
+        ], processedData || []);
+    };
+
+    const handleExportProductExcel = () => {
+        if (!selectedProduct) return;
+        const filename = `Valuation_${(selectedProduct.name || 'Product').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+        exportToCSV(filename, [
+            { label: 'Metric', key: 'metric' },
+            { label: 'Value', key: 'value' }
+        ], [
+            { metric: 'Product Name', value: selectedProduct.name },
+            { metric: 'Category', value: selectedProduct.category_name || 'N/A' },
+            { metric: 'Units In Stock', value: selectedProduct.in_stock },
+            { metric: 'Unit Cost (PHP)', value: Number(selectedProduct.cost || 0).toFixed(2) },
+            { metric: 'Retail Price (PHP)', value: Number(selectedProduct.price || 0).toFixed(2) },
+            { metric: 'Total Inventory Cost Value (PHP)', value: Number(selectedProduct.inventory_value || 0).toFixed(2) },
+            { metric: 'Total Retail Expected Value (PHP)', value: Number(selectedProduct.retail_value || 0).toFixed(2) },
+            { metric: 'Potential Gross Profit (PHP)', value: Number(selectedProduct.potential_profit || 0).toFixed(2) },
+            { metric: 'Profit Margin (%)', value: `${Number(selectedProduct.margin || 0).toFixed(2)}%` }
+        ]);
+    };
+
+    const handlePrintProductPDF = () => {
+        if (!selectedProduct) return;
+        printReportPDF({
+            title: `Asset Valuation: ${selectedProduct.name}`,
+            subtitle: `Category: ${selectedProduct.category_name || 'General'} | Stock Balance: ${selectedProduct.in_stock} units`,
+            metadata: [
+                { label: 'Product', value: selectedProduct.name },
+                { label: 'Category', value: selectedProduct.category_name || 'N/A' },
+                { label: 'Current In-Stock', value: `${selectedProduct.in_stock} units` },
+                { label: 'Unit Acquisition Cost', value: formatCurrency(selectedProduct.cost) },
+                { label: 'Target Retail Price', value: formatCurrency(selectedProduct.price) },
+                { label: 'Profit Margin', value: formatPercent(selectedProduct.margin) }
+            ],
+            columns: [
+                { label: 'Valuation Aspect', key: 'aspect' },
+                { label: 'Calculated Value', key: 'val', align: 'right' }
+            ],
+            rows: [
+                { aspect: 'Inventory Asset Base (Cost)', val: formatCurrency(selectedProduct.inventory_value) },
+                { aspect: 'Gross Retail Value at Sale', val: formatCurrency(selectedProduct.retail_value) },
+                { aspect: 'Unrealized Gross Profit', val: formatCurrency(selectedProduct.potential_profit) },
+                { aspect: 'Expected Gross Margin', val: formatPercent(selectedProduct.margin) }
+            ],
+            totals: [
+                { label: 'Total Capital Invested', value: formatCurrency(selectedProduct.inventory_value), isBold: true },
+                { label: 'Total Potential Profit', value: formatCurrency(selectedProduct.potential_profit), isBold: true }
+            ]
+        });
+    };
+
     return (
         <AdminLayout>
             <div className="flex flex-col h-full animate-fade-in">
@@ -152,6 +218,12 @@ export default function AdminInventoryValuation() {
                                 : `The data is calculated based on current real-time stock`}
                         </p>
                     </div>
+                    <button
+                        onClick={handleExportAll}
+                        className="flex items-center gap-2 px-4 py-2 bg-white/10 hover:bg-white/20 text-white rounded-xl text-xs font-semibold uppercase tracking-wider transition-colors"
+                    >
+                        <Download size={15} /> Export CSV
+                    </button>
                 </div>
 
                 {/* Top Summary Cards */}
@@ -244,24 +316,31 @@ export default function AdminInventoryValuation() {
                                     <th onClick={() => handleSort('margin')} className="px-4 py-3 font-bold text-gray-400 uppercase tracking-wider text-xs text-right cursor-pointer hover:text-white transition-colors group">
                                         Margin <SortIcon column="margin" />
                                     </th>
+                                    <th className="px-4 py-3 font-bold text-gray-400 uppercase tracking-wider text-xs text-center w-20">
+                                        Action
+                                    </th>
                                 </tr>
                             </thead>
                             <tbody>
                                 {loading ? (
                                     <tr>
-                                        <td colSpan="7" className="py-12 text-center text-gray-400">Calculating valuation...</td>
+                                        <td colSpan="8" className="py-12 text-center text-gray-400">Calculating valuation...</td>
                                     </tr>
                                 ) : processedData.length === 0 ? (
                                     <tr>
-                                        <td colSpan="7" className="py-16 text-center">
+                                        <td colSpan="8" className="py-16 text-center">
                                             <Calculator size={48} className="mx-auto text-gray-600 mb-4 opacity-50" />
                                             <p className="text-gray-400 text-lg">No tracked items found matching filters.</p>
                                         </td>
                                     </tr>
                                 ) : (
                                     processedData.map(item => (
-                                        <tr key={item.id} className="border-b border-white/5 hover:bg-white/5 transition-colors group">
-                                            <td className="px-4 py-4 font-bold text-white transition-colors">{item.name}</td>
+                                        <tr 
+                                            key={item.id} 
+                                            onClick={() => setSelectedProduct(item)}
+                                            className="border-b border-white/5 hover:bg-white/10 cursor-pointer transition-colors group"
+                                        >
+                                            <td className="px-4 py-4 font-bold text-white group-hover:text-butterscotch transition-colors">{item.name}</td>
                                             <td className="px-4 py-4 text-right text-gray-300">
                                                 {parseFloat(item.in_stock)}
                                             </td>
@@ -280,6 +359,11 @@ export default function AdminInventoryValuation() {
                                             <td className="px-4 py-4 text-right text-gray-300">
                                                 {formatPercent(item.margin)}
                                             </td>
+                                            <td className="px-4 py-4 text-center">
+                                                <span className="inline-flex items-center gap-1 px-2 py-1 rounded bg-butterscotch/10 text-butterscotch text-xs font-medium group-hover:bg-butterscotch group-hover:text-black transition-colors">
+                                                    <Eye size={12} /> View
+                                                </span>
+                                            </td>
                                         </tr>
                                     ))
                                 )}
@@ -287,6 +371,112 @@ export default function AdminInventoryValuation() {
                         </table>
                     </div>
                 </div>
+
+                {/* Product Valuation Detail Modal */}
+                {selectedProduct && (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+                        <div className="bg-[#18191c] border border-white/10 rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+                            {/* Modal Header */}
+                            <div className="p-6 border-b border-white/10 flex items-center justify-between bg-white/[0.02]">
+                                <div className="flex items-center gap-3">
+                                    <div className="p-3 bg-butterscotch/10 text-butterscotch rounded-xl">
+                                        <TrendingUp size={24} />
+                                    </div>
+                                    <div>
+                                        <h3 className="text-xl font-bold text-white">{selectedProduct.name}</h3>
+                                        <p className="text-xs text-gray-400 mt-0.5">Category: {selectedProduct.category_name || 'General'} • In Stock: {selectedProduct.in_stock} units</p>
+                                    </div>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <button 
+                                        onClick={handleExportProductExcel}
+                                        className="flex items-center gap-1.5 px-3 py-1.5 bg-[#107c41]/20 hover:bg-[#107c41]/30 border border-[#107c41]/40 text-[#2dd4bf] rounded-lg text-xs font-medium transition-colors"
+                                        title="Export Excel"
+                                    >
+                                        <Download size={14} /> Excel
+                                    </button>
+                                    <button 
+                                        onClick={handlePrintProductPDF}
+                                        className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 rounded-lg text-xs font-medium transition-colors"
+                                        title="Download PDF"
+                                    >
+                                        <FileText size={14} /> PDF
+                                    </button>
+                                    <button 
+                                        onClick={() => setSelectedProduct(null)}
+                                        className="p-1.5 text-gray-400 hover:text-white rounded-lg hover:bg-white/10 transition-colors ml-2"
+                                    >
+                                        <X size={20} />
+                                    </button>
+                                </div>
+                            </div>
+
+                            {/* Modal Body */}
+                            <div className="p-6 overflow-y-auto space-y-6">
+                                <div className="grid grid-cols-2 gap-4">
+                                    <div className="bg-white/5 border border-white/5 rounded-xl p-4">
+                                        <div className="text-xs text-gray-400">Unit Cost</div>
+                                        <div className="text-lg font-bold text-white mt-1">
+                                            {formatCurrency(selectedProduct.cost)}
+                                        </div>
+                                    </div>
+                                    <div className="bg-white/5 border border-white/5 rounded-xl p-4">
+                                        <div className="text-xs text-gray-400">Retail Selling Price</div>
+                                        <div className="text-lg font-bold text-butterscotch mt-1">
+                                            {formatCurrency(selectedProduct.price)}
+                                        </div>
+                                    </div>
+                                    <div className="bg-white/5 border border-white/5 rounded-xl p-4">
+                                        <div className="text-xs text-gray-400">Inventory Cost Value</div>
+                                        <div className="text-lg font-bold text-white mt-1">
+                                            {formatCurrency(selectedProduct.inventory_value)}
+                                        </div>
+                                    </div>
+                                    <div className="bg-white/5 border border-white/5 rounded-xl p-4">
+                                        <div className="text-xs text-gray-400">Total Retail Value</div>
+                                        <div className="text-lg font-bold text-white mt-1">
+                                            {formatCurrency(selectedProduct.retail_value)}
+                                        </div>
+                                    </div>
+                                    <div className="bg-white/5 border border-white/5 rounded-xl p-4">
+                                        <div className="text-xs text-gray-400">Potential Gross Profit</div>
+                                        <div className="text-xl font-bold text-emerald-400 mt-1">
+                                            {formatCurrency(selectedProduct.potential_profit)}
+                                        </div>
+                                    </div>
+                                    <div className="bg-white/5 border border-white/5 rounded-xl p-4">
+                                        <div className="text-xs text-gray-400">Gross Margin</div>
+                                        <div className="text-xl font-bold text-butterscotch mt-1">
+                                            {formatPercent(selectedProduct.margin)}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="bg-black/30 rounded-xl p-5 border border-white/5 space-y-3">
+                                    <h4 className="text-xs font-semibold uppercase tracking-wider text-gray-400">Stock & Asset Breakdown</h4>
+                                    <div className="flex justify-between py-1.5 border-b border-white/5 text-sm">
+                                        <span className="text-gray-400">Current Stock Quantity:</span>
+                                        <span className="text-white font-medium">{selectedProduct.in_stock} units</span>
+                                    </div>
+                                    <div className="flex justify-between py-1.5 border-b border-white/5 text-sm">
+                                        <span className="text-gray-400">Estimated Turnover Profit / Unit:</span>
+                                        <span className="text-emerald-400 font-medium">{formatCurrency((selectedProduct.price || 0) - (selectedProduct.cost || 0))}</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Modal Footer */}
+                            <div className="p-4 border-t border-white/10 flex justify-end gap-3 bg-white/[0.02]">
+                                <button
+                                    onClick={() => setSelectedProduct(null)}
+                                    className="px-4 py-2 bg-white/10 hover:bg-white/20 text-white rounded-lg text-sm font-medium transition-colors"
+                                >
+                                    Close
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                )}
             </div>
         </AdminLayout>
     );
