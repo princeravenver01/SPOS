@@ -40,8 +40,10 @@ BACKEND_FILES=(
   routes/stock_adjustments.js
   services/inventoryService.js
   services/printerService.js
+  lib/authMiddleware.js
   lib/dashboardQueries.js
   lib/inventoryCount.js
+  lib/kdsVoid.js
   lib/orderLock.js
   lib/orderMoney.js
   lib/reportFilters.js
@@ -50,6 +52,7 @@ BACKEND_FILES=(
   lib/shiftScope.js
   lib/taxReport.js
   lib/ticketTotals.js
+  lib/voidItemService.js
 )
 
 export PATH="$NODE_BIN_DIR:$PATH"
@@ -146,29 +149,28 @@ pos_swapped=1
 cp -a "$RELEASE_ROOT/public_html/.htaccess" "$PUBLIC_ROOT/.htaccess"
 htaccess_deployed=1
 
-mkdir -p "$BACKEND_ROOT/lib" "$BACKEND_ROOT/services" "$BACKEND_ROOT/routes"
-for relative_path in "${BACKEND_FILES[@]}"; do
-  cp -a "$RELEASE_ROOT/backend_patch/$relative_path" "$BACKEND_ROOT/$relative_path"
-  chmod 0644 "$BACKEND_ROOT/$relative_path"
-done
+mkdir -p "$BACKEND_ROOT/lib" "$BACKEND_ROOT/services" "$BACKEND_ROOT/routes" "$BACKEND_ROOT/migrations"
+rm -f "$RELEASE_ROOT/backend_patch/server.js"
+cp -a "$RELEASE_ROOT/backend_patch/." "$BACKEND_ROOT/"
+find "$BACKEND_ROOT/lib" "$BACKEND_ROOT/services" "$BACKEND_ROOT/routes" "$BACKEND_ROOT/migrations" -type f -name '*.js' -exec chmod 0644 {} +
 backend_deployed=1
 
-for relative_path in "${BACKEND_FILES[@]}"; do
-  node --check "$BACKEND_ROOT/$relative_path" >/dev/null
+for js_file in "$BACKEND_ROOT/routes/"*.js "$BACKEND_ROOT/lib/"*.js "$BACKEND_ROOT/services/"*.js; do
+  node --check "$js_file" >/dev/null
 done
 
 pm2 restart spos-backend --update-env >/dev/null
 
 healthy=0
 for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
-  products_code="$(curl --unix-socket "$BACKEND_ROOT/app.sock" -sS -o /dev/null -w '%{http_code}' --max-time 15 'http://localhost/api/products?branch_id=1' || true)"
-  shifts_code="$(curl --unix-socket "$BACKEND_ROOT/app.sock" -sS -o /dev/null -w '%{http_code}' --max-time 15 'http://localhost/api/shifts/history?branch_id=1' || true)"
+  products_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 'http://127.0.0.1:5000/api/products?branch_id=1' || true)"
+  shifts_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 'http://127.0.0.1:5000/api/shifts/history?branch_id=1' || true)"
   pos_code="$(curl -sS -o /tmp/spos-pos-health.html -w '%{http_code}' --max-time 15 'https://pos.silingan.online/' || true)"
   admin_code="$(curl -sS -o /tmp/spos-admin-health.html -w '%{http_code}' --max-time 15 'https://admin.silingan.online/' || true)"
-  printf 'HEALTH attempt=%s socket_products=%s socket_shifts=%s pos=%s admin=%s\n' \
+  printf 'HEALTH attempt=%s products=%s shifts=%s pos=%s admin=%s\n' \
     "$attempt" "$products_code" "$shifts_code" "$pos_code" "$admin_code"
 
-  if [[ "$products_code" == 200 && "$shifts_code" == 200 && "$pos_code" == 200 && "$admin_code" == 200 ]] \
+  if [[ ( "$products_code" == 200 || "$products_code" == 401 ) && ( "$shifts_code" == 200 || "$shifts_code" == 401 ) && "$pos_code" == 200 && "$admin_code" == 200 ]] \
     && grep -q 'src="/assets/' /tmp/spos-pos-health.html \
     && grep -q 'src="/assets/' /tmp/spos-admin-health.html; then
     healthy=1

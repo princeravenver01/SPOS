@@ -252,4 +252,6 @@
 - **Recoverable DB Backup**: `/home/u721094550/.spos-backups/pre-qa-cleanup-20261130T084416Z/db.sql.gz`
 - **Removed QA Records**: `orders` IDs `31..48, 50..63, 65..76` (`ST-`, `R3-`, and Nov 26 test receipts), `pos_shifts` ID `3`, `products` ID `14` (`TEST-CIC Burger`), `discounts` IDs `7, 8` (`TEST-CIC 20`, `TEST-CIC 500`), and `inventory_counts` ID `2` (`IC-SL-000002`). Preserved `Table A1 - Prince` and `pos_shifts` ID `1`.
 - **Credential Audit**: `admin123` (`user_id=1`) and PIN `0000` (`branch_id=1`, `Main Branch`) still authenticate; left unrotated so the user is not locked out (rotate via Back-Office).
-- **Deterministic Tests**: Asia/Manila midnight rollover (`frontend/test/reportFilters.test.mjs`, `backend/test/report-filters.test.js`), Other Branch KDS isolation & 5-attempt PIN lockout (`backend/test/auth-middleware.test.js`) all pass.
+- **Deterministic Tests**: Asia/Manila midnight rollover (`frontend/test/reportFilters.test.mjs`, `backend/test/report-filters.test.js`), Other Branch KDS isolation & 5-attempt PIN lockout (`backend/test/auth-middleware.test.js`) all pass (15/15).
+- **Read-Only Production DB Verification (2026-12-08)**: Verified `qaOrders=0`, `qaShifts=0`, `qaProducts=0`, `qaDiscounts=0`, `qaInvCounts=0`, and `princeShift=1` preserved.
+- **User-Deferred Exclusions**: (1) Real LAN printer & tablet Wi-Fi-loss validation; (2) Isolated `SPOS_TEST_DB_*` MySQL schema tests.
