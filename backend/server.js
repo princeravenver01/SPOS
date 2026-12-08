@@ -1,5 +1,6 @@
 const express = require('express');
 const cors = require('cors');
+const fs = require('fs');
 require('dotenv').config();
 
 const authRoutes = require('./routes/auth');
@@ -143,10 +144,28 @@ process.on('unhandledRejection', (reason) => {
 });
 
 function startServer(port = process.env.PORT || 5000) {
-  return app.listen(port, '0.0.0.0', () => {
-    console.log(`Server running on port ${port}`);
+  const useSocket = process.env.USE_SOCKET === 'true';
+  const socketPath = process.env.SOCKET_PATH;
+
+  if (useSocket && !socketPath) {
+    throw new Error('SOCKET_PATH is required when USE_SOCKET=true');
+  }
+
+  if (useSocket && process.platform !== 'win32' && fs.existsSync(socketPath)) {
+    fs.unlinkSync(socketPath);
+  }
+
+  const onListening = () => {
+    if (useSocket && process.platform !== 'win32') {
+      fs.chmodSync(socketPath, 0o775);
+    }
+    console.log(useSocket ? `Server running on socket ${socketPath}` : `Server running on port ${port}`);
     initDailyReportScheduler();
-  });
+  };
+
+  return useSocket
+    ? app.listen(socketPath, onListening)
+    : app.listen(port, '0.0.0.0', onListening);
 }
 
 if (require.main === module) startServer();

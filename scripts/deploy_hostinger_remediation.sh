@@ -18,6 +18,7 @@ STAGED_ADMIN="$PUBLIC_ROOT/.admin_stage_$STAMP"
 STAGED_POS="$PUBLIC_ROOT/.pos_stage_$STAMP"
 
 BACKEND_FILES=(
+  server.js
   routes/auth.js
   routes/branches.js
   routes/dashboard.js
@@ -150,7 +151,6 @@ cp -a "$RELEASE_ROOT/public_html/.htaccess" "$PUBLIC_ROOT/.htaccess"
 htaccess_deployed=1
 
 mkdir -p "$BACKEND_ROOT/lib" "$BACKEND_ROOT/services" "$BACKEND_ROOT/routes" "$BACKEND_ROOT/migrations"
-rm -f "$RELEASE_ROOT/backend_patch/server.js"
 cp -a "$RELEASE_ROOT/backend_patch/." "$BACKEND_ROOT/"
 find "$BACKEND_ROOT/lib" "$BACKEND_ROOT/services" "$BACKEND_ROOT/routes" "$BACKEND_ROOT/migrations" -type f -name '*.js' -exec chmod 0644 {} +
 backend_deployed=1
@@ -163,8 +163,8 @@ pm2 restart spos-backend --update-env >/dev/null
 
 healthy=0
 for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
-  products_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 'http://127.0.0.1:5000/api/products?branch_id=1' || true)"
-  shifts_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 'http://127.0.0.1:5000/api/shifts/history?branch_id=1' || true)"
+  products_code="$(curl --unix-socket "$BACKEND_ROOT/app.sock" -sS -o /dev/null -w '%{http_code}' --max-time 15 'http://localhost/api/products?branch_id=1' || true)"
+  shifts_code="$(curl --unix-socket "$BACKEND_ROOT/app.sock" -sS -o /dev/null -w '%{http_code}' --max-time 15 'http://localhost/api/shifts/history?branch_id=1' || true)"
   pos_code="$(curl -sS -o /tmp/spos-pos-health.html -w '%{http_code}' --max-time 15 'https://pos.silingan.online/' || true)"
   admin_code="$(curl -sS -o /tmp/spos-admin-health.html -w '%{http_code}' --max-time 15 'https://admin.silingan.online/' || true)"
   printf 'HEALTH attempt=%s products=%s shifts=%s pos=%s admin=%s\n' \
