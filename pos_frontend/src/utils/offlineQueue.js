@@ -1,57 +1,6 @@
 // Offline Storage & Sync Engine for Silingan POS
 // Built for high resilience: enables continuous local checkout & ticket saving when internet is disconnected.
-
-const DB_NAME = 'silingan_pos_offline_db';
-const DB_VERSION = 1;
-const QUEUE_STORE = 'offline_order_queue';
-const CACHE_STORE = 'offline_entity_cache';
-
-function openDB() {
-    return new Promise((resolve, reject) => {
-        if (!('indexedDB' in window)) {
-            resolve(null);
-            return;
-        }
-        const request = indexedDB.open(DB_NAME, DB_VERSION);
-        request.onupgradeneeded = (e) => {
-            const db = e.target.result;
-            if (!db.objectStoreNames.contains(QUEUE_STORE)) {
-                db.createObjectStore(QUEUE_STORE, { keyPath: 'client_order_uuid' });
-            }
-            if (!db.objectStoreNames.contains(CACHE_STORE)) {
-                db.createObjectStore(CACHE_STORE, { keyPath: 'key' });
-            }
-        };
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error);
-    });
-}
-
-// Fallback to localStorage if IndexedDB is unavailable
-function getLocalQueue() {
-    try {
-        const raw = localStorage.getItem('silingan_pos_offline_queue');
-        return raw ? JSON.parse(raw) : [];
-    } catch {
-        return [];
-    }
-}
-
-function saveLocalQueue(queue) {
-    try {
-        localStorage.setItem('silingan_pos_offline_queue', JSON.stringify(queue));
-    } catch (e) {
-        console.error('Failed to save to localStorage queue', e);
-    }
-}
-
-function upsertLocalQueueItem(item) {
-    const queue = getLocalQueue();
-    const index = queue.findIndex((queued) => queued.client_order_uuid === item.client_order_uuid);
-    if (index >= 0) queue[index] = item;
-    else queue.push(item);
-    saveLocalQueue(queue);
-}
+import { getOfflineStore } from '../storage/offlineStore.js';
 
 export function generateClientOrderUuid() {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -108,22 +57,8 @@ export async function queueOfflineOrder(orderPayload) {
         sync_attempts: orderPayload?.sync_attempts || 0
     };
 
-    try {
-        const db = await openDB();
-        if (db) {
-            const tx = db.transaction(QUEUE_STORE, 'readwrite');
-            await new Promise((res, rej) => {
-                const req = tx.objectStore(QUEUE_STORE).put(item);
-                req.onsuccess = () => res();
-                req.onerror = () => rej(req.error);
-            });
-        } else {
-            upsertLocalQueueItem(item);
-        }
-    } catch (err) {
-        console.warn('IndexedDB write failed, falling back to localStorage:', err);
-        upsertLocalQueueItem(item);
-    }
+    const store = await getOfflineStore();
+    await store.putOrder(item);
 
     notifyQueueChanged();
     return item;
@@ -133,40 +68,14 @@ export async function queueOfflineOrder(orderPayload) {
  * Retrieve all pending offline orders
  */
 export async function getOfflineOrders() {
-    try {
-        const db = await openDB();
-        if (db) {
-            return new Promise((resolve) => {
-                const tx = db.transaction(QUEUE_STORE, 'readonly');
-                const req = tx.objectStore(QUEUE_STORE).getAll();
-                req.onsuccess = () => resolve(req.result || []);
-                req.onerror = () => resolve(getLocalQueue());
-            });
-        }
-    } catch {
-        // fallback
-    }
-    return getLocalQueue();
+    return (await getOfflineStore()).listOrders();
 }
 
 /**
  * Remove an order from queue once successfully synced to backend
  */
 export async function removeOfflineOrder(clientUuid) {
-    try {
-        const db = await openDB();
-        if (db) {
-            const tx = db.transaction(QUEUE_STORE, 'readwrite');
-            await new Promise((res) => {
-                const req = tx.objectStore(QUEUE_STORE).delete(clientUuid);
-                req.onsuccess = () => res();
-                req.onerror = () => res();
-            });
-        }
-    } catch {}
-
-    const q = getLocalQueue().filter(i => i.client_order_uuid !== clientUuid);
-    saveLocalQueue(q);
+    await (await getOfflineStore()).removeOrder(clientUuid);
     notifyQueueChanged();
 }
 
@@ -301,25 +210,15 @@ export function startOfflineSyncTimer(intervalMs = 15000) {
  * Cache menu / products locally so cashiers can browse when connection drops
  */
 export async function cacheEntity(key, data) {
-    try {
-        localStorage.setItem(`spos_cache_${key}`, JSON.stringify({
-            data,
-            cached_at: Date.now()
-        }));
-    } catch {}
+    await (await getOfflineStore()).putEntity(key, data);
 }
 
-export function getCachedEntity(key) {
-    try {
-        const raw = localStorage.getItem(`spos_cache_${key}`);
-        if (!raw) return null;
-        const parsed = JSON.parse(raw);
-        return parsed.data || null;
-    } catch {
-        return null;
-    }
+export async function getCachedEntity(key) {
+    return (await getOfflineStore()).getEntity(key);
 }
 
 function notifyQueueChanged() {
-    window.dispatchEvent(new CustomEvent('silingan_offline_queue_changed'));
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('silingan_offline_queue_changed'));
+    }
 }

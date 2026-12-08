@@ -4,13 +4,21 @@ import './index.css'
 import App from './App.jsx'
 import { prepareCookieApiRequest } from './utils/apiData.js'
 import { deliverLocalPrintJobs } from './utils/printerAgent.js'
+import { resolveApiUrl } from './utils/nativeRuntime.js'
+import { fetchApiWithOfflineCache } from './utils/offlineApiCache.js'
 
 const originalFetch = window.fetch.bind(window);
 localStorage.removeItem('spos_token');
 window.fetch = async (input, init = {}) => {
   const url = typeof input === 'string' ? input : input?.url || '';
   if (url.startsWith('/api') || url.includes('/api/')) {
-    const response = await originalFetch(input, prepareCookieApiRequest(url, init));
+    const resolvedUrl = resolveApiUrl(url);
+    const resolvedInput = typeof input === 'string' && resolvedUrl !== url ? resolvedUrl : input;
+    const response = await fetchApiWithOfflineCache(
+      resolvedInput,
+      prepareCookieApiRequest(resolvedUrl, init),
+      { fetchImpl: originalFetch }
+    );
     if (url.includes('/api/printers/') && response.ok) {
       try {
         const payload = await response.clone().json();

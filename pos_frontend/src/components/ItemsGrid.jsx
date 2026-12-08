@@ -43,7 +43,7 @@ export default function ItemsGrid({
                 await cacheEntity(`products_${branchId || 'all'}`, data);
             } catch (err) {
                 console.error('Failed to fetch products', err);
-                const cached = getCachedEntity(`products_${branchId || 'all'}`);
+                const cached = await getCachedEntity(`products_${branchId || 'all'}`);
                 if (Array.isArray(cached) && cached.length > 0) {
                     setProducts(cached);
                     onProductsLoaded?.(cached);

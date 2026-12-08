@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Silingan POS</string>
+    <string name="title_activity_main">Silingan POS</string>
+    <string name="package_name">online.silingan.pos</string>
+    <string name="custom_url_scheme">online.silingan.pos</string>
+</resources>
