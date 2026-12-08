@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { 
     Download, 
     Share, 
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 
 export default function InstallAppPrompt() {
+    const isNativeApp = Capacitor.isNativePlatform();
     const [deferredPrompt, setDeferredPrompt] = useState(null);
     const [isOpen, setIsOpen] = useState(false);
     const [deviceType, setDeviceType] = useState(null); // 'android', 'ios', 'other_mobile'
@@ -20,6 +22,8 @@ export default function InstallAppPrompt() {
     const [isDismissedTemporarily, setIsDismissedTemporarily] = useState(false);
 
     useEffect(() => {
+        if (isNativeApp) return undefined;
+
         // 1. Check if already running in standalone/installed PWA mode
         const checkStandalone = () => {
             const isWindowStandalone = window.matchMedia('(display-mode: standalone)').matches 
@@ -83,7 +87,7 @@ export default function InstallAppPrompt() {
             window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
             clearTimeout(timer);
         };
-    }, []);
+    }, [isNativeApp]);
 
     const handleInstallClick = async () => {
         if (deferredPrompt) {
@@ -106,7 +110,7 @@ export default function InstallAppPrompt() {
         }
     };
 
-    if (isStandalone || !isOpen) {
+    if (isNativeApp || isStandalone || !isOpen) {
         return null;
     }
 
