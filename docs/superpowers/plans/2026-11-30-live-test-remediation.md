@@ -218,7 +218,7 @@
 - [ ] Run browser smoke tests for POS, admin, and tickets with clean storage, offline/online transitions, and two-tab stale edits.
 - [ ] Run virtual-printer and local-agent smoke tests; record real-printer/tablet checks as pending until hardware is reachable.
 - [ ] Review the complete diff against every report group and fix all Critical/Important findings under RED-GREEN.
-- [ ] Prepare (but do not overwrite live sites without confirmation) the final Hostinger deployment and credential-rotation steps.
+- [x] Deploy the final Hostinger remediation, rotate production credentials, and verify the live services.
 
 ---
 
@@ -226,7 +226,7 @@
 
 | # | Report Group / Finding | Primary Code & Test Evidence | Status |
 |---|---|---|---|
-| 1 | Auth, role separation & secret-safe DTOs | `backend/routes/auth.js`, `backend/routes/branches.js`, `backend/test/auth-middleware.test.js`, `backend/test/auth-credentials.test.js`, `backend/test/branch-sanitization.test.js` | Verified (unit/contract) |
+| 1 | Auth, role separation & secret-safe DTOs | `backend/routes/auth.js`, `backend/routes/branches.js`, `backend/test/auth-middleware.test.js`, `backend/test/auth-credentials.test.js`, `backend/test/branch-sanitization.test.js` | Verified (unit/contract/live; production defaults rotated) |
 | 2 | Offline order idempotency (`client_order_uuid`) | `pos_frontend/src/utils/offlineQueue.js`, `backend/routes/orders.js`, `backend/test/order-idempotency.test.js`, `pos_frontend/test/offlineQueue.test.mjs` | Verified (unit/contract) |
 | 3 | Offline queue print-on-sync & retry lock | `pos_frontend/src/utils/offlineQueue.js`, `pos_frontend/test/offlineQueue.test.mjs` | Verified (unit/contract) |
 | 4 | POS save, availability & stock validation | `pos_frontend/src/components/PosTerminal.jsx`, `backend/services/inventoryService.js`, `backend/test/inventory-service.test.js`, `pos_frontend/test/posRuntime.test.mjs` | Verified (unit/contract) |
@@ -251,7 +251,9 @@
 ### Production QA Cleanup & Security Audit (2026-11-30)
 - **Recoverable DB Backup**: `/home/u721094550/.spos-backups/pre-qa-cleanup-20261130T084416Z/db.sql.gz`
 - **Removed QA Records**: `orders` IDs `31..48, 50..63, 65..76` (`ST-`, `R3-`, and Nov 26 test receipts), `pos_shifts` ID `3`, `products` ID `14` (`TEST-CIC Burger`), `discounts` IDs `7, 8` (`TEST-CIC 20`, `TEST-CIC 500`), and `inventory_counts` ID `2` (`IC-SL-000002`). Preserved `Table A1 - Prince` and `pos_shifts` ID `1`.
-- **Credential Audit**: `admin123` (`user_id=1`) and PIN `0000` (`branch_id=1`, `Main Branch`) still authenticate; left unrotated so the user is not locked out (rotate via Back-Office).
+- **Credential Rotation Verification (2026-12-08)**: The former administrator password and former Main Branch dashboard PIN both return HTTP `401`. New dashboard PINs are stored as bcrypt hashes; blank branch edits preserve the current PIN; known defaults `0000` and `1234` are rejected.
 - **Deterministic Tests**: Asia/Manila midnight rollover (`frontend/test/reportFilters.test.mjs`, `backend/test/report-filters.test.js`), Other Branch KDS isolation & 5-attempt PIN lockout (`backend/test/auth-middleware.test.js`) all pass (15/15).
 - **Read-Only Production DB Verification (2026-12-08)**: Verified `qaOrders=0`, `qaShifts=0`, `qaProducts=0`, `qaDiscounts=0`, `qaInvCounts=0`, and `princeShift=1` preserved.
+- **Production Stability Verification (2026-12-08)**: Fixed the Hostinger keepalive probe to use `/api/health` over `backend/app.sock`. The PM2 process remained online with the same PID through the `08:30`, `08:35`, `08:40`, `08:45`, `08:50`, and `08:55` UTC checks; Admin, POS, and Tickets health endpoints all returned HTTP `200`.
+- **Final Automated Verification (2026-12-08)**: Backend DB-free tests `79/79`, POS tests `34/34`, cross-app/package tests `14/14`; Admin and POS production builds passed.
 - **User-Deferred Exclusions**: (1) Real LAN printer & tablet Wi-Fi-loss validation; (2) Isolated `SPOS_TEST_DB_*` MySQL schema tests.
