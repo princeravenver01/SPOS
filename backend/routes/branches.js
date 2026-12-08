@@ -1,10 +1,37 @@
 const express = require('express');
 const router = express.Router();
 const pool = require('../db');
+const bcrypt = require('bcryptjs');
+
+const INSECURE_DEFAULT_PINS = new Set(['0000', '1234']);
 
 function toPublicBranch(branch) {
     const { dashboard_pin: _dashboardPin, ...safeBranch } = branch || {};
     return safeBranch;
+}
+
+function normalizeDashboardPin(value, { required = false } = {}) {
+    const pin = value == null ? '' : String(value).trim();
+    if (!pin) {
+        if (required) throw new Error('Dashboard PIN is required');
+        return null;
+    }
+    if (!/^\d{4}$/.test(pin)) {
+        throw new Error('Dashboard PIN must contain exactly 4 digits');
+    }
+    if (INSECURE_DEFAULT_PINS.has(pin)) {
+        throw new Error('Choose a PIN other than 0000 or 1234');
+    }
+    return pin;
+}
+
+async function verifyDashboardPin(input, storedValue) {
+    if (!storedValue) return false;
+    const stored = String(storedValue);
+    if (stored.startsWith('$2a$') || stored.startsWith('$2b$')) {
+        return bcrypt.compare(String(input), stored);
+    }
+    return String(input) === stored;
 }
 
 // GET all branches
@@ -27,12 +54,18 @@ router.post('/', async (req, res) => {
             return res.status(400).json({ error: 'Name is required' });
         }
 
-        const pin = dashboard_pin && String(dashboard_pin).trim() ? String(dashboard_pin).trim().slice(0, 10) : '1234';
+        let pin;
+        try {
+            pin = normalizeDashboardPin(dashboard_pin, { required: true });
+        } catch (error) {
+            return res.status(400).json({ error: error.message });
+        }
+        const pinHash = await bcrypt.hash(pin, 10);
 
         const [result] = await pool.query(
             `INSERT INTO branches (name, address, provCode, cityCode, brgyCode, provinceName, cityName, brgyName, postalCode, phone, dashboard_pin, description) 
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [name, address, provCode, cityCode, brgyCode, provinceName, cityName, brgyName, postalCode, phone, pin, description]
+            [name, address, provCode, cityCode, brgyCode, provinceName, cityName, brgyName, postalCode, phone, pinHash, description]
         );
         
         res.status(201).json({ id: result.insertId, message: 'Branch created successfully' });
@@ -52,14 +85,26 @@ router.put('/:id', async (req, res) => {
             return res.status(400).json({ error: 'Name is required' });
         }
 
-        const pin = dashboard_pin && String(dashboard_pin).trim() ? String(dashboard_pin).trim().slice(0, 10) : '1234';
+        let pin;
+        try {
+            pin = normalizeDashboardPin(dashboard_pin, { required: false });
+        } catch (error) {
+            return res.status(400).json({ error: error.message });
+        }
 
-        await pool.query(
-            `UPDATE branches SET 
-             name = ?, address = ?, provCode = ?, cityCode = ?, brgyCode = ?, provinceName = ?, cityName = ?, brgyName = ?, postalCode = ?, phone = ?, dashboard_pin = ?, description = ?
-             WHERE id = ?`,
-            [name, address, provCode, cityCode, brgyCode, provinceName, cityName, brgyName, postalCode, phone, pin, description, id]
-        );
+        const assignments = [
+            'name = ?', 'address = ?', 'provCode = ?', 'cityCode = ?', 'brgyCode = ?',
+            'provinceName = ?', 'cityName = ?', 'brgyName = ?', 'postalCode = ?', 'phone = ?',
+            'description = ?'
+        ];
+        const values = [name, address, provCode, cityCode, brgyCode, provinceName, cityName, brgyName, postalCode, phone, description];
+        if (pin) {
+            assignments.push('dashboard_pin = ?');
+            values.push(await bcrypt.hash(pin, 10));
+        }
+        values.push(id);
+
+        await pool.query(`UPDATE branches SET ${assignments.join(', ')} WHERE id = ?`, values);
         
         res.json({ success: true, message: 'Branch updated successfully' });
     } catch (err) {
@@ -82,9 +127,7 @@ router.post('/verify-dashboard-pin', async (req, res) => {
         }
 
         const branch = rows[0];
-        const expectedPin = branch.dashboard_pin || '1234';
-
-        if (String(pin).trim() !== String(expectedPin).trim()) {
+        if (!(await verifyDashboardPin(String(pin).trim(), branch.dashboard_pin))) {
             return res.status(401).json({ error: 'Invalid 4-digit Dashboard PIN' });
         }
 
@@ -109,3 +152,5 @@ router.delete('/:id', async (req, res) => {
 
 module.exports = router;
 module.exports.toPublicBranch = toPublicBranch;
+module.exports.normalizeDashboardPin = normalizeDashboardPin;
+module.exports.verifyDashboardPin = verifyDashboardPin;

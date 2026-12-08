@@ -137,7 +137,7 @@ export default function AdminSettings() {
     const [newBranch, setNewBranch] = useState({
         name: '', address: '', provCode: '', cityCode: '', brgyCode: '',
         provinceName: '', cityName: '', brgyName: '',
-        postalCode: '', phone: '', dashboard_pin: '1234', description: ''
+        postalCode: '', phone: '', dashboard_pin: '', description: ''
     });
     const [editingBranchId, setEditingBranchId] = useState(null);
 
@@ -670,28 +670,25 @@ export default function AdminSettings() {
         }
 
         try {
-            if (editingBranchId) {
-                await fetch(`/api/branches/${editingBranchId}`, {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(newBranch)
-                });
-                showToast('Branch updated successfully');
-            } else {
-                await fetch('/api/branches', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(newBranch)
-                });
-                showToast('Branch added successfully');
+            const endpoint = editingBranchId ? `/api/branches/${editingBranchId}` : '/api/branches';
+            const res = await fetch(endpoint, {
+                method: editingBranchId ? 'PUT' : 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(newBranch)
+            });
+            if (!res.ok) {
+                const payload = await res.json().catch(() => ({}));
+                throw new Error(payload.error || 'Failed to save branch');
             }
+
+            showToast(editingBranchId ? 'Branch updated successfully' : 'Branch added successfully');
             
             fetchBranches();
             setEditingBranchId(null);
-            setNewBranch({ name: '', address: '', provCode: '', cityCode: '', brgyCode: '', provinceName: '', cityName: '', brgyName: '', postalCode: '', phone: '', dashboard_pin: '1234', description: '' });
+            setNewBranch({ name: '', address: '', provCode: '', cityCode: '', brgyCode: '', provinceName: '', cityName: '', brgyName: '', postalCode: '', phone: '', dashboard_pin: '', description: '' });
         } catch (err) {
             console.error('Failed to save branch', err);
-            showToast('error', 'Failed to save branch');
+            showToast('error', err.message || 'Failed to save branch');
         }
     };
 
@@ -708,7 +705,7 @@ export default function AdminSettings() {
             brgyName: branch.brgyName || '',
             postalCode: branch.postalCode || '',
             phone: branch.phone || '',
-            dashboard_pin: branch.dashboard_pin || '1234',
+            dashboard_pin: '',
             description: branch.description || ''
         });
         const element = document.getElementById('branch-form');
@@ -717,7 +714,7 @@ export default function AdminSettings() {
 
     const handleCancelEditBranch = () => {
         setEditingBranchId(null);
-        setNewBranch({ name: '', address: '', provCode: '', cityCode: '', brgyCode: '', provinceName: '', cityName: '', brgyName: '', postalCode: '', phone: '', dashboard_pin: '1234', description: '' });
+        setNewBranch({ name: '', address: '', provCode: '', cityCode: '', brgyCode: '', provinceName: '', cityName: '', brgyName: '', postalCode: '', phone: '', dashboard_pin: '', description: '' });
     };
 
     const handleAddPosDevice = async (e) => {
@@ -1720,8 +1717,10 @@ export default function AdminSettings() {
                                         </div>
                                         <div>
                                             <label className="block text-xs font-semibold text-butterscotch mb-2 uppercase tracking-wider flex items-center justify-between">
-                                                <span>Live Dashboard PIN *</span>
-                                                <span className="text-[10px] text-gray-400 font-normal">4-digit PIN</span>
+                                                <span>Live Dashboard PIN {editingBranchId ? '' : '*'}</span>
+                                                <span className="text-[10px] text-gray-400 font-normal">
+                                                    {editingBranchId ? 'Leave blank to keep current PIN' : '4-digit PIN'}
+                                                </span>
                                             </label>
                                             <input 
                                                 type="text" 
@@ -1731,9 +1730,9 @@ export default function AdminSettings() {
                                                     const val = e.target.value.replace(/\D/g, '').slice(0, 4);
                                                     setNewBranch({...newBranch, dashboard_pin: val});
                                                 }}
-                                                placeholder="1234"
+                                                placeholder={editingBranchId ? 'Keep current PIN' : 'Enter a secure 4-digit PIN'}
                                                 className="w-full bg-black/30 border border-butterscotch/40 rounded-lg px-4 py-3 text-butterscotch font-bold tracking-widest text-center focus:outline-none focus:border-butterscotch transition-colors"
-                                                required
+                                                required={!editingBranchId}
                                             />
                                         </div>
                                         <div>
