@@ -406,8 +406,8 @@ function LiveTablesView() {
     // If NOT authenticated with the 4-digit Dashboard PIN, show PIN Login Screen
     if (!authBranch) {
         return (
-            <div className="h-screen w-screen bg-[#141517] flex items-center justify-center p-4 font-sans select-none overflow-y-auto">
-                <div className="bg-[#1e2023] border border-butterscotch/30 rounded-3xl w-full max-w-md p-6 sm:p-8 shadow-2xl flex flex-col items-center animate-fade-in-up my-auto">
+            <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-[#141517] flex items-center justify-center p-3 sm:p-4 font-sans select-none overflow-y-auto">
+                <div className="bg-[#1e2023] border border-butterscotch/30 rounded-3xl w-full max-w-md p-4 sm:p-8 shadow-2xl flex flex-col items-center animate-fade-in-up my-auto">
                     <div className="w-14 h-14 rounded-2xl bg-butterscotch/15 text-butterscotch flex items-center justify-center mb-3 shadow-lg shadow-butterscotch/10">
                         <Store size={28} />
                     </div>

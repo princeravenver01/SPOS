@@ -113,7 +113,7 @@ export default function InstallAppPrompt() {
     return (
         <div className="fixed inset-0 z-[999999] bg-black/75 backdrop-blur-md flex items-end sm:items-center justify-center p-3 sm:p-5 animate-fade-in select-none">
             <div 
-                className="bg-[#1c1e22] border border-butterscotch/30 rounded-3xl w-full max-w-md p-6 shadow-[0_20px_50px_rgba(0,0,0,0.8)] relative flex flex-col gap-5 animate-fade-in-up"
+                className="bg-[#1c1e22] border border-butterscotch/30 rounded-3xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 shadow-[0_20px_50px_rgba(0,0,0,0.8)] relative flex flex-col gap-4 sm:gap-5 animate-fade-in-up"
                 onClick={e => e.stopPropagation()}
             >
                 {/* Close / Dismiss button */}
@@ -161,7 +161,7 @@ export default function InstallAppPrompt() {
                 </div>
 
                 {/* Benefits Pills */}
-                <div className="grid grid-cols-2 gap-2 text-[11px] text-gray-300">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-gray-300">
                     <div className="flex items-center gap-1.5 p-2 rounded-xl bg-white/5 border border-white/5">
                         <CheckCircle size={13} className="text-emerald-400 shrink-0" />
                         <span>Full-Screen POS (No browser bars)</span>

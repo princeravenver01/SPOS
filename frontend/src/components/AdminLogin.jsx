@@ -59,14 +59,14 @@ export default function AdminLogin() {
     };
 
     return (
-        <div className="min-h-screen bg-[#0e0f12] flex flex-col md:flex-row overflow-hidden relative">
+        <div className="min-h-screen w-full max-w-full bg-[#0e0f12] flex flex-col md:flex-row overflow-x-hidden relative">
             
             {/* Ambient Warm Backlight Glows */}
             <div className="absolute -top-40 -left-40 w-96 h-96 bg-butterscotch/10 rounded-full blur-[140px] pointer-events-none"></div>
             <div className="absolute -bottom-40 left-1/3 w-96 h-96 bg-amber-500/5 rounded-full blur-[160px] pointer-events-none"></div>
 
             {/* Left Side - Sleek Login Card Form */}
-            <div className="w-full md:w-[48%] lg:w-[42%] p-8 sm:p-12 lg:p-20 flex flex-col justify-between relative z-10 min-h-screen border-r border-white/5 bg-[#121316]/95 backdrop-blur-xl">
+            <div className="w-full md:w-[48%] lg:w-[42%] p-5 sm:p-12 lg:p-20 flex flex-col justify-between relative z-10 min-h-screen border-r border-white/5 bg-[#121316]/95 backdrop-blur-xl">
                 
                 {/* Brand Header */}
                 <div className="flex items-center gap-3.5">
