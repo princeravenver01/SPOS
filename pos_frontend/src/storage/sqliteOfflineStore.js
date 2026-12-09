@@ -1,8 +1,14 @@
 export const POS_SQLITE_DATABASE = 'silingan_pos_local';
 export const POS_SQLITE_VERSION = 1;
 
-export const SQLITE_SCHEMA = `
+export const SQLITE_DURABILITY_PRAGMAS = `
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = FULL;
+PRAGMA busy_timeout = 5000;
 PRAGMA foreign_keys = ON;
+`;
+
+export const SQLITE_SCHEMA = `
 
 CREATE TABLE IF NOT EXISTS offline_order_queue (
   client_order_uuid TEXT PRIMARY KEY NOT NULL,
@@ -57,6 +63,8 @@ export function createSqliteOfflineStore({ openDatabase, now = () => new Date().
     if (!databasePromise) {
       databasePromise = (async () => {
         const database = await openDatabase();
+        // PRAGMA durability settings must run outside the schema transaction.
+        await database.execute(SQLITE_DURABILITY_PRAGMAS, false);
         await database.execute(SQLITE_SCHEMA);
         return database;
       })().catch((error) => {

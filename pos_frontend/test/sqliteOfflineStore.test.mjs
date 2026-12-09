@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  SQLITE_DURABILITY_PRAGMAS,
   SQLITE_SCHEMA,
   createSqliteOfflineStore,
 } from '../src/storage/sqliteOfflineStore.js';
@@ -12,6 +13,8 @@ test('SQLite schema creates durable order, cache, local order and sync metadata 
   }
   assert.match(SQLITE_SCHEMA, /client_order_uuid TEXT PRIMARY KEY/);
   assert.match(SQLITE_SCHEMA, /payload_json TEXT NOT NULL/);
+  assert.match(SQLITE_DURABILITY_PRAGMAS, /PRAGMA journal_mode = WAL/);
+  assert.match(SQLITE_DURABILITY_PRAGMAS, /PRAGMA synchronous = FULL/);
 });
 
 test('SQLite order queue stores and restores the complete order payload', async () => {
@@ -37,10 +40,11 @@ test('SQLite order queue stores and restores the complete order payload', async 
   const restored = await store.listOrders();
 
   assert.deepEqual(restored, [order]);
-  assert.match(calls[0].sql, /CREATE TABLE IF NOT EXISTS offline_order_queue/);
-  assert.match(calls[1].sql, /INSERT INTO offline_order_queue/);
-  assert.equal(calls[1].values[0], order.client_order_uuid);
-  assert.equal(JSON.parse(calls[1].values[1]).total_amount, 425);
+  assert.match(calls[0].sql, /PRAGMA journal_mode = WAL/);
+  assert.match(calls[1].sql, /CREATE TABLE IF NOT EXISTS offline_order_queue/);
+  assert.match(calls[2].sql, /INSERT INTO offline_order_queue/);
+  assert.equal(calls[2].values[0], order.client_order_uuid);
+  assert.equal(JSON.parse(calls[2].values[1]).total_amount, 425);
 });
 
 test('SQLite entity cache stores JSON and returns null for a missing key', async () => {
@@ -75,6 +79,7 @@ test('SQLite queue deletion targets only the acknowledged UUID', async () => {
 
   await store.removeOrder('ord-acknowledged');
 
-  assert.match(calls[0].sql, /DELETE FROM offline_order_queue WHERE client_order_uuid = \?/);
-  assert.deepEqual(calls[0].values, ['ord-acknowledged']);
+  const deleteCall = calls.find((call) => /DELETE FROM offline_order_queue/.test(call.sql));
+  assert.match(deleteCall.sql, /DELETE FROM offline_order_queue WHERE client_order_uuid = \?/);
+  assert.deepEqual(deleteCall.values, ['ord-acknowledged']);
 });

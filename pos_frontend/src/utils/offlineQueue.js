@@ -18,7 +18,23 @@ export async function submitOrderWithOfflineFallback({
     const preparedPayload = {
         ...payload,
         client_order_uuid: payload?.client_order_uuid || generateClientOrderUuid(),
+        offline_created_at: payload?.offline_created_at || new Date().toISOString(),
     };
+
+    // Write-ahead rule: the device must durably own the exact operation before
+    // any server request starts. If this write fails, throw and leave the cart
+    // untouched rather than presenting a sale that exists nowhere.
+    const queued = await queueOfflineOrder(preparedPayload);
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return {
+            response: null,
+            data: { success: true, orderId: queued.client_order_uuid, is_offline: true },
+            offline: true,
+            locallyPersisted: true,
+            payload: queued,
+        };
+    }
 
     try {
         const response = await fetchImpl(url, {
@@ -29,19 +45,30 @@ export async function submitOrderWithOfflineFallback({
         let data = {};
         try { data = await response.json(); } catch { data = {}; }
         if (response.status < 500) {
-            return { response, data, offline: false, payload: preparedPayload };
+            // A non-5xx response proves that the server received and decided
+            // the request. Accepted operations leave the pending queue only
+            // after that acknowledgement; rejected operations keep the cart in
+            // the UI and do not become automatic background retries.
+            await removeOfflineOrder(queued.client_order_uuid);
+            return {
+                response,
+                data,
+                offline: false,
+                locallyPersisted: true,
+                payload: queued,
+            };
         }
     } catch {
         // The request may have reached the server. Queue the exact same UUID so
         // a replay resolves to the original order instead of inserting another.
     }
 
-    const queued = await queueOfflineOrder(preparedPayload);
     return {
         response: null,
         data: { success: true, orderId: queued.client_order_uuid, is_offline: true },
         offline: true,
-        payload: preparedPayload,
+        locallyPersisted: true,
+        payload: queued,
     };
 }
 
@@ -191,7 +218,7 @@ export async function syncOfflineOrders() {
 }
 
 let syncTimerId = null;
-export function startOfflineSyncTimer(intervalMs = 15000) {
+export function startOfflineSyncTimer(intervalMs = 5000) {
     if (syncTimerId !== null) return () => {};
     syncTimerId = setInterval(() => {
         if (typeof navigator === 'undefined' || navigator.onLine) {

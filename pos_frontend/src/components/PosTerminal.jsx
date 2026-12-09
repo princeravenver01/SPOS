@@ -46,7 +46,7 @@ import TicketNamePromptModal from './TicketNamePromptModal';
 import PosItemsView from './PosItemsView';
 import PullToRefresh from './PullToRefresh';
 import { useAuth } from '../context/AuthContext';
-import { syncOfflineOrders, submitOrderWithOfflineFallback, getOfflineOrders, startOfflineSyncTimer } from '../utils/offlineQueue';
+import { cacheEntity, getCachedEntity, syncOfflineOrders, submitOrderWithOfflineFallback, getOfflineOrders, startOfflineSyncTimer } from '../utils/offlineQueue';
 import { normalizeTax, readJsonArray } from '../utils/apiData';
 import { calculatePosMoney, hydrateSavedDiscount, validateCartStock } from '../utils/posMoney';
 import { resolveOccupiedTableAction, canExecuteMoveOrMerge } from '../utils/tableFlow';
@@ -99,6 +99,7 @@ export default function PosTerminal() {
     const [cartCustomer, setCartCustomer] = useState(() => {
         return readCashierDraft(sessionStorage, cashier?.id, 'customer', null);
     });
+    const [durableDraftReady, setDurableDraftReady] = useState(false);
     const [isCustomerModalOpen, setIsCustomerModalOpen] = useState(false);
 
     // --- Open Tickets State ---
@@ -238,7 +239,33 @@ export default function PosTerminal() {
         return () => window.removeEventListener('pos_home_layout_changed', handleLayoutChange);
     }, []);
 
-    // Auto-save active unsaved ticket to per-tab, per-cashier sessionStorage
+    // Restore the last durable device draft before enabling SQLite auto-save.
+    useEffect(() => {
+        let cancelled = false;
+        setDurableDraftReady(false);
+        const deviceId = localStorage.getItem('pos_device_id') || 'unassigned';
+        const key = `active_pos_draft:${deviceId}:${cashier?.id ?? 'anon'}`;
+
+        getCachedEntity(key)
+            .then((draft) => {
+                if (cancelled || !draft) return;
+                const sessionCart = readCashierDraft(sessionStorage, cashier?.id, 'cart', []);
+                if (sessionCart.length === 0 && Array.isArray(draft.cart) && draft.cart.length > 0) {
+                    setCart(draft.cart);
+                    setActiveDiscount(draft.activeDiscount || null);
+                    setCartCustomer(draft.cartCustomer || null);
+                }
+            })
+            .catch((error) => console.error('Could not restore the local POS draft', error))
+            .finally(() => {
+                if (!cancelled) setDurableDraftReady(true);
+            });
+
+        return () => { cancelled = true; };
+    }, [cashier?.id]);
+
+    // Auto-save active unsaved ticket to per-tab session storage and durable
+    // SQLite on every cart/customer/discount change.
     useEffect(() => {
         try {
             if (!activeOpenTicket) writeCashierDraft(sessionStorage, cashier?.id, 'cart', cart);
@@ -256,6 +283,18 @@ export default function PosTerminal() {
             writeCashierDraft(sessionStorage, cashier?.id, 'customer', cartCustomer);
         } catch {}
     }, [cartCustomer, cashier?.id]);
+
+    useEffect(() => {
+        if (!durableDraftReady || activeOpenTicket) return;
+        const deviceId = localStorage.getItem('pos_device_id') || 'unassigned';
+        const key = `active_pos_draft:${deviceId}:${cashier?.id ?? 'anon'}`;
+        cacheEntity(key, {
+            cart,
+            activeDiscount,
+            cartCustomer,
+            savedAt: new Date().toISOString(),
+        }).catch((error) => console.error('Could not persist the local POS draft', error));
+    }, [cart, activeDiscount, cartCustomer, activeOpenTicket, cashier?.id, durableDraftReady]);
 
     // Browser-level reload protection when cart has items
     useEffect(() => {
@@ -301,7 +340,7 @@ export default function PosTerminal() {
         window.addEventListener('online', handleOnline);
         window.addEventListener('offline', handleOffline);
         window.addEventListener('silingan_offline_queue_changed', handleQueueChange);
-        const stopSyncTimer = startOfflineSyncTimer(15000);
+        const stopSyncTimer = startOfflineSyncTimer(5000);
 
         // Initial sync if online and has pending queue
         if (navigator.onLine) {

@@ -25,9 +25,9 @@ const {
   queueOfflineOrder,
   syncOfflineOrders,
   getOfflineOrders,
-  removeOfflineOrder,
   submitOrderWithOfflineFallback,
 } = await import('../src/utils/offlineQueue.js');
+const { setOfflineStoreForTests } = await import('../src/storage/offlineStore.js');
 
 test('submission creates the UUID before the first request and reuses it after a lost response', async () => {
   storage.clear();
@@ -37,6 +37,9 @@ test('submission creates the UUID before the first request and reuses it after a
     payload: { items: [{ id: 1, quantity: 1, price: 100 }], total_amount: 100 },
     fetchImpl: async (_url, options) => {
       sentUuid = JSON.parse(options.body).client_order_uuid;
+      const alreadyDurable = await getOfflineOrders();
+      assert.equal(alreadyDurable.length, 1);
+      assert.equal(alreadyDurable[0].client_order_uuid, sentUuid);
       throw new Error('response lost');
     },
   });
@@ -47,6 +50,51 @@ test('submission creates the UUID before the first request and reuses it after a
   const queued = await getOfflineOrders();
   assert.equal(queued.length, 1);
   assert.equal(queued[0].client_order_uuid, sentUuid);
+});
+
+test('online submission is saved locally before fetch and removed only after acknowledgement', async () => {
+  storage.clear();
+  const result = await submitOrderWithOfflineFallback({
+    url: '/api/orders/create',
+    payload: { client_order_uuid: 'local-first-ack', items: [], total_amount: 50 },
+    fetchImpl: async () => {
+      assert.equal((await getOfflineOrders()).length, 1);
+      return {
+        ok: true,
+        status: 201,
+        json: async () => ({ success: true, orderId: 91 }),
+      };
+    },
+  });
+
+  assert.equal(result.offline, false);
+  assert.equal(result.locallyPersisted, true);
+  assert.equal((await getOfflineOrders()).length, 0);
+});
+
+test('a failed durable write prevents the server request and cannot report a false sale', async () => {
+  storage.clear();
+  let fetchCount = 0;
+  setOfflineStoreForTests({
+    kind: 'test',
+    putOrder: async () => { throw new Error('disk full'); },
+    listOrders: async () => [],
+    removeOrder: async () => {},
+  });
+
+  try {
+    await assert.rejects(
+      submitOrderWithOfflineFallback({
+        url: '/api/orders/create',
+        payload: { items: [], total_amount: 25 },
+        fetchImpl: async () => { fetchCount++; },
+      }),
+      /disk full/
+    );
+    assert.equal(fetchCount, 0);
+  } finally {
+    setOfflineStoreForTests(null);
+  }
 });
 
 test('server 5xx responses are queued with the original UUID', async () => {

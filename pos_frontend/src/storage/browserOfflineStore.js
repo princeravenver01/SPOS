@@ -18,11 +18,9 @@ function getLocalQueue() {
 }
 
 function saveLocalQueue(queue) {
-  try {
-    storage()?.setItem(LOCAL_QUEUE_KEY, JSON.stringify(queue));
-  } catch (error) {
-    console.error('Failed to save the browser offline queue', error);
-  }
+  const target = storage();
+  if (!target) throw new Error('No durable browser storage is available');
+  target.setItem(LOCAL_QUEUE_KEY, JSON.stringify(queue));
 }
 
 function upsertLocalQueueItem(item) {
@@ -61,6 +59,14 @@ function requestResult(request, fallback = null) {
   });
 }
 
+function transactionComplete(transaction) {
+  return new Promise((resolve, reject) => {
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(transaction.error || new Error('IndexedDB transaction aborted'));
+    transaction.onerror = () => reject(transaction.error || new Error('IndexedDB transaction failed'));
+  });
+}
+
 export function createBrowserOfflineStore() {
   return {
     kind: 'browser',
@@ -77,7 +83,8 @@ export function createBrowserOfflineStore() {
           return;
         }
         const transaction = database.transaction(QUEUE_STORE, 'readwrite');
-        await requestResult(transaction.objectStore(QUEUE_STORE).put(item));
+        transaction.objectStore(QUEUE_STORE).put(item);
+        await transactionComplete(transaction);
       } catch (error) {
         console.warn('IndexedDB write failed; using localStorage', error);
         upsertLocalQueueItem(item);
@@ -98,16 +105,23 @@ export function createBrowserOfflineStore() {
     },
 
     async removeOrder(clientUuid) {
+      let removedFromIndexedDb = false;
       try {
         const database = await openDatabase();
         if (database) {
           const transaction = database.transaction(QUEUE_STORE, 'readwrite');
-          await requestResult(transaction.objectStore(QUEUE_STORE).delete(clientUuid));
+          transaction.objectStore(QUEUE_STORE).delete(clientUuid);
+          await transactionComplete(transaction);
+          removedFromIndexedDb = true;
         }
       } catch {
         // Also remove from the localStorage fallback below.
       }
-      saveLocalQueue(getLocalQueue().filter((item) => item.client_order_uuid !== clientUuid));
+      try {
+        saveLocalQueue(getLocalQueue().filter((item) => item.client_order_uuid !== clientUuid));
+      } catch (error) {
+        if (!removedFromIndexedDb) throw error;
+      }
     },
 
     async putEntity(key, data) {
@@ -116,7 +130,8 @@ export function createBrowserOfflineStore() {
         const database = await openDatabase();
         if (database) {
           const transaction = database.transaction(CACHE_STORE, 'readwrite');
-          await requestResult(transaction.objectStore(CACHE_STORE).put(record));
+          transaction.objectStore(CACHE_STORE).put(record);
+          await transactionComplete(transaction);
           return;
         }
       } catch {
