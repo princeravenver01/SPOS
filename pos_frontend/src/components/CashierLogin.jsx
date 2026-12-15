@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { POS_SESSION_MESSAGE_KEY } from '../utils/sessionEvents';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Loader2, Delete, Store, User, Keyboard, List, ChevronDown, CheckCircle2 } from 'lucide-react';
@@ -6,6 +7,11 @@ import { Loader2, Delete, Store, User, Keyboard, List, ChevronDown, CheckCircle2
 export default function CashierLogin() {
     const [username, setUsername] = useState('');
     const [pin, setPin] = useState('');
+    const [sessionNotice] = useState(() => {
+        const message = sessionStorage.getItem(POS_SESSION_MESSAGE_KEY) || '';
+        sessionStorage.removeItem(POS_SESSION_MESSAGE_KEY);
+        return message;
+    });
     const [error, setError] = useState('');
     const [isLoading, setIsLoading] = useState(false);
     const [groupedUsers, setGroupedUsers] = useState({});
@@ -536,6 +542,11 @@ export default function CashierLogin() {
 
                     {error && (
                         <div className="text-red-400 text-xs mt-1 text-center md:text-left w-full font-medium">{error}</div>
+                    )}
+                    {sessionNotice && !error && (
+                        <div className="text-amber-300 text-xs mt-1 text-center md:text-left w-full font-medium">
+                            {sessionNotice}
+                        </div>
                     )}
                 </div>
 

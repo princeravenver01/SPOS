@@ -1,5 +1,6 @@
 import React, { createContext, useState, useContext, useEffect } from 'react';
 import { clearCashierDraft } from '../utils/draftSession';
+import { POS_SESSION_EXPIRED_EVENT } from '../utils/sessionEvents';
 
 const AuthContext = createContext();
 
@@ -18,6 +19,18 @@ export const AuthProvider = ({ children }) => {
             }
         }
         setIsLoading(false);
+    }, []);
+
+    useEffect(() => {
+        const handleExpiredSession = () => {
+            // Only clear the stale identity. Durable SQLite carts and queued
+            // sales intentionally remain untouched for recovery after sign-in.
+            setCashier(null);
+            localStorage.removeItem('pos_cashier');
+            localStorage.removeItem('spos_token');
+        };
+        window.addEventListener(POS_SESSION_EXPIRED_EVENT, handleExpiredSession);
+        return () => window.removeEventListener(POS_SESSION_EXPIRED_EVENT, handleExpiredSession);
     }, []);
 
     const login = (user) => {

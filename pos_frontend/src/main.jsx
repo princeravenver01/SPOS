@@ -7,8 +7,14 @@ import { deliverLocalPrintJobs } from './utils/printerAgent.js'
 import { resolveApiUrl } from './utils/nativeRuntime.js'
 import { fetchApiWithOfflineCache } from './utils/offlineApiCache.js'
 import { getOfflineStore } from './storage/offlineStore.js'
+import {
+  isSessionEstablishingRequest,
+  reportExpiredPosSession,
+  shouldReportExpiredPosSession,
+} from './utils/sessionEvents.js'
 
 const originalFetch = window.fetch.bind(window);
+let sessionExpiryReported = false;
 localStorage.removeItem('spos_token');
 getOfflineStore()
   .then((store) => store.initialize?.())
@@ -23,6 +29,16 @@ window.fetch = async (input, init = {}) => {
       prepareCookieApiRequest(resolvedUrl, init),
       { fetchImpl: originalFetch }
     );
+    if (response.ok && isSessionEstablishingRequest(resolvedUrl)) {
+      sessionExpiryReported = false;
+    } else if (!sessionExpiryReported && shouldReportExpiredPosSession({
+      input: resolvedUrl,
+      status: response.status,
+      hasCachedCashier: Boolean(localStorage.getItem('pos_cashier')),
+    })) {
+      sessionExpiryReported = true;
+      reportExpiredPosSession();
+    }
     if (url.includes('/api/printers/') && response.ok) {
       try {
         const payload = await response.clone().json();
