@@ -17,6 +17,7 @@ test('only POS read models needed during service are cacheable', () => {
   assert.equal(isOfflineCacheableApiUrl('/api/products?branch_id=1'), true);
   assert.equal(isOfflineCacheableApiUrl('/api/orders/open?branch_id=1'), true);
   assert.equal(isOfflineCacheableApiUrl('/api/shifts/current?branch_id=1'), true);
+  assert.equal(isOfflineCacheableApiUrl('/api/auth/kds-branches'), true);
   assert.equal(isOfflineCacheableApiUrl('/api/reports/sales'), false);
   assert.equal(isOfflineCacheableApiUrl('/api/auth/admin-users'), false);
 });

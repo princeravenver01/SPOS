@@ -18,6 +18,7 @@ const CACHEABLE_PATHS = [
   '/api/orders/history',
   '/api/shifts/current',
   '/api/auth/pos-users',
+  '/api/auth/kds-branches',
 ];
 
 function normalizedApiUrl(input) {

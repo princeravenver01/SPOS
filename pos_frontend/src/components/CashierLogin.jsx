@@ -41,13 +41,15 @@ export default function CashierLogin() {
     useEffect(() => {
         const fetchBranches = async () => {
             try {
-                const res = await fetch('/api/branches');
-                if (res.ok) {
-                    const data = await res.json();
-                    setBranches(data || []);
-                }
+                // The normal /api/branches route requires an authenticated
+                // session. Login must use the existing public branch directory.
+                const res = await fetch('/api/auth/kds-branches');
+                if (!res.ok) throw new Error(`Branch request failed (${res.status})`);
+                const data = await res.json();
+                setBranches(Array.isArray(data) ? data : []);
             } catch (err) {
                 console.error('Failed to fetch branches', err);
+                setBranches([]);
             }
         };
         fetchBranches();
