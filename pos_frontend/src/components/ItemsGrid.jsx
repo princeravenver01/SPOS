@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Plus, ArrowLeft } from 'lucide-react';
-import { isProductSellable, mergePageProduct, readJsonArray } from '../utils/apiData';
+import { isProductOutOfStock, isProductSellable, mergePageProduct, readJsonArray } from '../utils/apiData';
 import { cacheEntity, getCachedEntity } from '../utils/offlineQueue';
 
 export default function ItemsGrid({ 
@@ -94,7 +94,6 @@ export default function ItemsGrid({
         const totalVariantStock = hasVars 
             ? product.generatedVariants.reduce((sum, v) => sum + parseFloat(v.stock || 0), 0)
             : 0;
-        const isOutOfStock = Boolean(product.track_stock) && (hasVars ? totalVariantStock <= 0 : parseFloat(product.in_stock || 0) <= 0);
         const isUnavailable = product.is_available === false || product.available === false;
         const isDisabled = !isProductSellable(product);
         const isList = homeLayout === 'list';
@@ -271,6 +270,7 @@ export default function ItemsGrid({
                             const totalVariantStock = hasVars
                                 ? fullProduct.generatedVariants.reduce((sum, v) => sum + parseFloat(v.stock || 0), 0)
                                 : 0;
+                            const isOutOfStock = isProductOutOfStock(fullProduct);
                             const isDisabled = !isProductSellable(fullProduct);
                             
                             return (
@@ -315,7 +315,7 @@ export default function ItemsGrid({
                                                 {fullProduct.name}
                                             </span>
                                             <span className="text-gray-500 text-xs">
-                                                {Boolean(fullProduct.track_stock) ? (
+                                                {fullProduct.track_stock ? (
                                                     hasVars 
                                                         ? `${Math.floor(totalVariantStock)} left`
                                                         : (fullProduct.in_stock != null ? `${Math.floor(fullProduct.in_stock)} left` : '')

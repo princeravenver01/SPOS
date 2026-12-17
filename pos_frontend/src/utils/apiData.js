@@ -49,3 +49,16 @@ export function isProductSellable(product) {
     }
     return Number(product.in_stock ?? product.stock ?? product.quantity ?? 0) > 0;
 }
+
+export function isProductOutOfStock(product) {
+    if (!product || !product.track_stock) return false;
+    const variants = product.hasVariants && Array.isArray(product.generatedVariants)
+        ? product.generatedVariants
+        : [];
+    if (variants.length > 0) {
+        return variants.reduce((total, variant) => (
+            total + Number(variant.stock ?? variant.in_stock ?? 0)
+        ), 0) <= 0;
+    }
+    return Number(product.in_stock ?? product.stock ?? product.quantity ?? 0) <= 0;
+}

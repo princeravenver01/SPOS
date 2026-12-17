@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { isProductSellable, mergePageProduct, normalizeTax, prepareCookieApiRequest, readJsonArray } from '../src/utils/apiData.js';
+import { isProductOutOfStock, isProductSellable, mergePageProduct, normalizeTax, prepareCookieApiRequest, readJsonArray } from '../src/utils/apiData.js';
 
 test('readJsonArray returns a valid JSON array', async () => {
     const response = new Response(JSON.stringify([{ id: 13, name: 'Cheese Burger' }]), {
@@ -78,4 +78,20 @@ test('unavailable products cannot be sold even when they have stock', () => {
     assert.equal(isProductSellable({ is_available: false, track_stock: true, in_stock: 10 }), false);
     assert.equal(isProductSellable({ is_available: true, track_stock: true, in_stock: 0 }), false);
     assert.equal(isProductSellable({ is_available: true, track_stock: false, in_stock: 0 }), true);
+});
+
+test('stock state is calculated consistently for ordinary and variant products', () => {
+    assert.equal(isProductOutOfStock({ track_stock: true, in_stock: 0 }), true);
+    assert.equal(isProductOutOfStock({ track_stock: true, in_stock: 3 }), false);
+    assert.equal(isProductOutOfStock({
+        track_stock: true,
+        hasVariants: true,
+        generatedVariants: [{ stock: 0 }, { stock: 0 }]
+    }), true);
+    assert.equal(isProductOutOfStock({
+        track_stock: true,
+        hasVariants: true,
+        generatedVariants: [{ stock: 0 }, { stock: 2 }]
+    }), false);
+    assert.equal(isProductOutOfStock({ track_stock: false, in_stock: 0 }), false);
 });
